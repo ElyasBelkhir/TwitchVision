@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3:*)",
+      "Bash(twitch-archiver:*)",
+      "Bash(cat:*)",
+      "Bash(sqlite3:*)",
+      "Bash(ls:*)"
+    ]
+  }
+}

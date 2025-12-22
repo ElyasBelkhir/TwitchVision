@@ -1,0 +1,18 @@
+# Twitch VOD download
+twitch-archiver==4.4.4
+
+# Sentiment analysis
+nltk==3.9.1
+
+# Google Gemini multimodal AI
+google-generativeai==0.8.3
+
+# Video processing
+ffmpeg-python==0.2.0
+
+# Utilities
+python-dotenv==1.0.1
+numpy==1.26.4
+
+# Optional: better JSON parsing
+orjson==3.10.12
