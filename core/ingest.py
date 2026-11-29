@@ -1,0 +1,320 @@
+"""
+Stage 0 & Partial Fetch Ingestion:
+- Chat-only download (never downloads full 10GB+ VOD MP4)
+- yt-dlp HLS stream URL resolution (360p proxy + 1080p source + bestaudio)
+- FFmpeg partial HLS segment extraction for candidates and final renders
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Optional
+
+import httpx
+
+from core.models import VodMetadata
+
+TWITCH_PUBLIC_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
+TWITCH_GQL_CHAT_HASH = "b70a3591ff0f4e0313d126c6a1502d79a1c02baebb288227c582044aa76adf6a"
+
+
+def _resolve_bin(name: str) -> str:
+    """Resolve binary from active Python venv bin dir first, then PATH."""
+    venv_bin = Path(sys.executable).parent / name
+    if venv_bin.exists():
+        return str(venv_bin)
+    found = shutil.which(name)
+    return found or name
+
+
+class VodAccessError(RuntimeError):
+    """Raised when a Twitch VOD is private, deleted, or subscriber-gated."""
+
+
+def extract_vod_id(vod_url: str) -> str:
+    """Extract numeric Twitch VOD ID from a URL or raw ID string."""
+    cleaned = vod_url.strip()
+    match = re.search(r"/videos/(\d+)", cleaned)
+    if match:
+        return match.group(1)
+    if cleaned.isdigit():
+        return cleaned
+    raise ValueError(f"Invalid Twitch VOD URL or ID: {vod_url}")
+
+
+def normalize_vod_url(vod_url_or_id: str) -> str:
+    """Return canonical Twitch VOD URL."""
+    vod_id = extract_vod_id(vod_url_or_id)
+    return f"https://www.twitch.tv/videos/{vod_id}"
+
+
+def fetch_vod_metadata(vod_url_or_id: str) -> VodMetadata:
+    """
+    Resolve VOD metadata and HLS stream URLs using yt-dlp without downloading video.
+    """
+    vod_id = extract_vod_id(vod_url_or_id)
+    url = normalize_vod_url(vod_id)
+
+    cmd = [_resolve_bin("yt-dlp"), "--dump-single-json", "--no-playlist", "--no-warnings", url]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+
+    if result.returncode != 0:
+        stderr = result.stderr.strip()
+        if any(tok in stderr.lower() for tok in ("subscriber", "private", "not found", "404")):
+            raise VodAccessError(f"Cannot access Twitch VOD {vod_id}: {stderr}")
+        raise RuntimeError(f"yt-dlp metadata failed for {vod_id}: {stderr}")
+
+    info = json.loads(result.stdout)
+    formats = info.get("formats") or []
+
+    hls_low_url = _pick_format_url(formats, max_height=480, target_height=360)
+    hls_high_url = _pick_format_url(formats, max_height=1080, target_height=1080)
+    audio_url = _pick_audio_url(formats)
+
+    if not hls_high_url:
+        hls_high_url = info.get("url")
+    if not hls_low_url:
+        hls_low_url = hls_high_url
+
+    return VodMetadata(
+        vod_id=vod_id,
+        url=url,
+        title=info.get("title") or f"VOD {vod_id}",
+        channel=info.get("uploader") or info.get("channel") or "",
+        duration_seconds=float(info.get("duration") or 0.0),
+        hls_low_url=hls_low_url,
+        hls_high_url=hls_high_url,
+        audio_url=audio_url,
+    )
+
+
+def _pick_format_url(formats: list, max_height: int, target_height: int) -> Optional[str]:
+    """Pick closest video format URL under max_height."""
+    video_formats = [
+        f for f in formats
+        if f.get("url") and f.get("vcodec") not in (None, "none") and f.get("height")
+    ]
+    if not video_formats:
+        return None
+    under_cap = [f for f in video_formats if int(f["height"]) <= max_height]
+    pool = under_cap if under_cap else video_formats
+    best = min(pool, key=lambda f: (abs(int(f["height"]) - target_height), -(f.get("fps") or 30)))
+    return best["url"]
+
+
+def _pick_audio_url(formats: list) -> Optional[str]:
+    """Pick audio-only format URL when available, else lowest-height stream."""
+    audio_only = [
+        f for f in formats
+        if f.get("url") and f.get("vcodec") in (None, "none") and f.get("acodec") not in (None, "none")
+    ]
+    if audio_only:
+        return audio_only[0]["url"]
+    return _pick_format_url(formats, max_height=360, target_height=160)
+
+
+def _fetch_chat_slice(
+    client: httpx.Client,
+    vod_id: str,
+    start_sec: float,
+    end_sec: float,
+    max_pages: int = 300,
+) -> list:
+    """Fetch chat messages in [start_sec, end_sec) using contentOffsetSeconds pagination."""
+    slice_nodes = []
+    offset = max(0, int(start_sec))
+    seen_ids = set()
+
+    for _ in range(max_pages):
+        resp = client.post(
+            "https://gql.twitch.tv/gql",
+            json=[
+                {
+                    "operationName": "VideoCommentsByOffsetOrCursor",
+                    "variables": {"videoID": vod_id, "contentOffsetSeconds": offset},
+                    "extensions": {
+                        "persistedQuery": {
+                            "version": 1,
+                            "sha256Hash": TWITCH_GQL_CHAT_HASH,
+                        }
+                    },
+                }
+            ],
+        )
+        if resp.status_code != 200:
+            break
+
+        video = (resp.json()[0].get("data") or {}).get("video")
+        if not video:
+            break
+
+        comments_obj = video.get("comments") or {}
+        edges = comments_obj.get("edges") or []
+        if not edges:
+            break
+
+        last_ts = offset
+        reached_end = False
+        for edge in edges:
+            node = edge.get("node") or {}
+            msg_ts = float(node.get("contentOffsetSeconds") or 0)
+            if msg_ts >= end_sec:
+                reached_end = True
+                break
+            msg_id = node.get("id")
+            if msg_id and msg_id not in seen_ids:
+                seen_ids.add(msg_id)
+                slice_nodes.append(node)
+            elif not msg_id:
+                slice_nodes.append(node)
+            last_ts = max(last_ts, int(msg_ts))
+
+        if reached_end:
+            break
+
+        page_info = comments_obj.get("pageInfo") or {}
+        if not page_info.get("hasNextPage"):
+            break
+
+        next_offset = last_ts + 1 if last_ts >= offset else offset + 30
+        if next_offset >= end_sec:
+            break
+        offset = next_offset
+
+    return slice_nodes
+
+
+def download_chat_only(
+    vod_id: str,
+    work_dir: Path,
+    oauth_token: Optional[str] = None,
+    vod_duration: float = 0.0,
+) -> Path:
+    """
+    Download only the Twitch chat replay JSON directly via Twitch GQL using
+    parallel contentOffsetSeconds slices (avoids cursor integrity errors & full VOD download).
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    existing = _find_chat_file(work_dir, vod_id)
+    if existing:
+        return existing
+
+    headers = {"Client-ID": TWITCH_PUBLIC_CLIENT_ID}
+    token = oauth_token or os.getenv("TWITCH_OAUTH_TOKEN")
+    if token:
+        headers["Authorization"] = f"OAuth {token.removeprefix('oauth:')}"
+
+    total_sec = vod_duration if vod_duration > 0 else 14400.0
+    slice_len = 1800.0  # 30-minute slices
+    slices = []
+    cur = 0.0
+    while cur < total_sec:
+        slices.append((cur, min(total_sec + 5.0, cur + slice_len)))
+        cur += slice_len
+
+    all_nodes = []
+    seen_global = set()
+
+    def run_slice(bounds):
+        with httpx.Client(timeout=20.0, headers=headers) as client:
+            return _fetch_chat_slice(client, vod_id, bounds[0], bounds[1])
+
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(slices)))) as pool:
+        for batch in pool.map(run_slice, slices):
+            for node in batch:
+                nid = node.get("id")
+                if nid:
+                    if nid in seen_global:
+                        continue
+                    seen_global.add(nid)
+                all_nodes.append(node)
+
+    if not all_nodes:
+        raise VodAccessError(
+            f"Chat replay not found for VOD {vod_id}. Chat may be disabled or empty."
+        )
+
+    all_nodes.sort(key=lambda n: float(n.get("contentOffsetSeconds") or 0))
+    out_path = work_dir / f"{vod_id}_chat.json"
+    out_path.write_text(json.dumps(all_nodes), encoding="utf-8")
+    return out_path
+
+
+def _find_chat_file(work_dir: Path, vod_id: str) -> Optional[Path]:
+    for vod_dir in work_dir.glob(f"*{vod_id}"):
+        verbose = vod_dir / "verbose_chat.json"
+        if verbose.exists():
+            return verbose
+        matches = list(vod_dir.glob("*chat*.json"))
+        if matches:
+            return matches[0]
+    direct = list(work_dir.glob(f"*{vod_id}*chat*.json"))
+    return direct[0] if direct else None
+
+
+def extract_hls_segment(
+    stream_url: str,
+    output_path: Path,
+    start_time: float,
+    duration: float,
+    reencode_low_res: bool = False,
+) -> Path:
+    """
+    Fetch only [start_time, start_time + duration] from an HLS .m3u8 URL or local file.
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "ffmpeg", "-y",
+        "-ss", f"{max(0.0, start_time):.3f}",
+        "-i", stream_url,
+        "-t", f"{duration:.3f}",
+    ]
+    if reencode_low_res:
+        cmd.extend([
+            "-vf", "scale=-2:360",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
+            "-c:a", "aac", "-b:a", "96k",
+        ])
+    else:
+        cmd.extend(["-c", "copy", "-avoid_negative_ts", "1"])
+
+    cmd.append(str(output_path))
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    if result.returncode != 0:
+        raise RuntimeError(f"FFmpeg HLS segment fetch failed: {result.stderr[-500:]}")
+    return output_path
+
+
+def extract_audio_mp3(
+    stream_url: str,
+    output_path: Path,
+    start_time: Optional[float] = None,
+    duration: Optional[float] = None,
+) -> Path:
+    """
+    Extract lightweight 16kHz mono MP3 audio (optimal for Groq Whisper Turbo & VAD).
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["ffmpeg", "-y"]
+    if start_time is not None:
+        cmd.extend(["-ss", f"{max(0.0, start_time):.3f}"])
+    cmd.extend(["-i", stream_url])
+    if duration is not None:
+        cmd.extend(["-t", f"{duration:.3f}"])
+    cmd.extend([
+        "-vn",
+        "-ac", "1",
+        "-ar", "16000",
+        "-c:a", "libmp3lame",
+        "-b:a", "32k",
+        str(output_path),
+    ])
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    if result.returncode != 0:
+        raise RuntimeError(f"FFmpeg audio extraction failed: {result.stderr[-500:]}")
+    return output_path

@@ -31,8 +31,13 @@ wheels/
 
 # Virtual environments
 venv/
+.venv/
 ENV/
 env/
+*.db
+workdir/
+.neon
+.railway/
 
 # IDE
 .vscode/
@@ -51,3 +56,5 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.temp
+.neon
+node_modules/

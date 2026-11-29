@@ -1,0 +1,115 @@
+"""
+VOD Preview & Credit Estimator Router (0-credit free chat hype scan).
+"""
+import tempfile
+from pathlib import Path
+from typing import List
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from api.db import get_db
+from api.models_db import User, VodCache
+from api.routers.auth import get_current_user
+from api.services.credits import estimate_job_credits
+from core.hype import analyze_chat_hype
+from core.ingest import VodAccessError, download_chat_only, extract_vod_id, fetch_vod_metadata
+from core.models import AIMode, HypeMoment, ScanMode
+
+router = APIRouter(prefix="/v1/vods", tags=["vods"])
+
+
+class PreviewRequest(BaseModel):
+    vod_url: str
+    scan_mode: ScanMode = ScanMode.PRESET_HYPE
+    ai_mode: AIMode = AIMode.STANDARD
+    max_clips: int = Field(default=3, ge=1, le=10)
+
+
+class PreviewResponse(BaseModel):
+    vod_id: str
+    title: str
+    channel: str
+    duration_seconds: float
+    has_cached_transcript: bool
+    estimated_credits: int
+    hype_moments: List[HypeMoment]
+
+
+@router.post("/preview", response_model=PreviewResponse)
+async def preview_vod(
+    body: PreviewRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Free chat-only hype scan + upfront credit cost estimate before spending credits.
+    """
+    try:
+        vod_id = extract_vod_id(body.vod_url)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    res = await db.execute(select(VodCache).where(VodCache.vod_id == vod_id))
+    cached = res.scalar_one_or_none()
+
+    if cached and cached.hype_summary_json is not None:
+        moments = [HypeMoment(**m) for m in cached.hype_summary_json]
+        est = estimate_job_credits(
+            duration_seconds=cached.duration_seconds,
+            scan_mode=body.scan_mode,
+            ai_mode=body.ai_mode,
+            max_clips=body.max_clips,
+            has_cached_transcript=bool(cached.transcript_r2_key),
+        )
+        return PreviewResponse(
+            vod_id=vod_id,
+            title=cached.title,
+            channel=cached.channel,
+            duration_seconds=cached.duration_seconds,
+            has_cached_transcript=bool(cached.transcript_r2_key),
+            estimated_credits=est,
+            hype_moments=moments[:20],
+        )
+
+    try:
+        meta = fetch_vod_metadata(vod_id)
+        with tempfile.TemporaryDirectory(prefix="tv_prev_") as tmp:
+            chat_path = download_chat_only(
+                vod_id, Path(tmp), vod_duration=meta.duration_seconds
+            )
+            _, moments = analyze_chat_hype(chat_path, meta.duration_seconds)
+    except VodAccessError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Failed to inspect VOD: {e}")
+
+    top_moments = moments[:20]
+    cache_row = VodCache(
+        vod_id=vod_id,
+        title=meta.title,
+        channel=meta.channel,
+        duration_seconds=meta.duration_seconds,
+        hype_summary_json=[m.model_dump() for m in top_moments],
+    )
+    await db.merge(cache_row)
+    await db.commit()
+
+    est = estimate_job_credits(
+        duration_seconds=meta.duration_seconds,
+        scan_mode=body.scan_mode,
+        ai_mode=body.ai_mode,
+        max_clips=body.max_clips,
+        has_cached_transcript=False,
+    )
+    return PreviewResponse(
+        vod_id=vod_id,
+        title=meta.title,
+        channel=meta.channel,
+        duration_seconds=meta.duration_seconds,
+        has_cached_transcript=False,
+        estimated_credits=est,
+        hype_moments=top_moments,
+    )

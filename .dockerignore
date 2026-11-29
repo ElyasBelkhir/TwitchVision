@@ -1,0 +1,14 @@
+.venv/
+venv/
+.git/
+.env
+.env.*
+!.env.example
+web/
+output/
+workdir/
+node_modules/
+__pycache__/
+*.pyc
+*.db
+.pytest_cache/

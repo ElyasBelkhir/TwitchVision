@@ -1,0 +1,293 @@
+"""
+Unified TwitchVision 5-Stage Clipping Pipeline Orchestrator.
+Includes:
+- Preset-aware Twitch hype detection
+- Transcript-first triage before video upload
+- Multi-batch quality gate (expands search instead of rendering 4/10 duds)
+- Structured PipelineEvalReport saved for observability & tuning
+"""
+import json
+import tempfile
+from pathlib import Path
+from typing import Callable, List, Optional
+
+from core.config import get_settings
+from core.hype import analyze_chat_hype
+from core.ingest import (
+    download_chat_only,
+    extract_audio_mp3,
+    extract_hls_segment,
+    fetch_vod_metadata,
+)
+from core.models import (
+    AIMode,
+    CandidateEvalRecord,
+    CandidateWindow,
+    ClipResult,
+    PipelineEvalReport,
+    PipelineProgress,
+    PromptPreset,
+    RankedClip,
+    ScanMode,
+    TranscriptSegment,
+    VodMetadata,
+)
+from core.ranker import (
+    discover_candidates_from_map,
+    triage_candidates_by_transcript,
+    verify_and_rank_clips,
+)
+from core.render import render_vertical_clip
+from core.transcribe import transcribe_audio_file
+
+ProgressCallback = Callable[[PipelineProgress], None]
+
+
+def _emit(cb: Optional[ProgressCallback], stage: str, percent: int, message: str) -> None:
+    if cb:
+        cb(PipelineProgress(stage=stage, percent=percent, message=message))
+
+
+def _passes_quality_gate(clip: RankedClip, min_score: float, min_confidence: float) -> bool:
+    return (
+        clip.standalone_approved
+        and clip.overall_score >= min_score
+        and clip.confidence >= min_confidence
+    )
+
+
+def run_clipping_pipeline(
+    vod_url_or_id: str,
+    preset: PromptPreset = PromptPreset.FUNNIEST,
+    custom_prompt: str = "",
+    ai_mode: AIMode = AIMode.STANDARD,
+    scan_mode: ScanMode = ScanMode.PRESET_HYPE,
+    max_clips: int = 3,
+    min_score: float = 6.0,
+    min_confidence: float = 65.0,
+    allow_fallback_if_none_pass: bool = False,
+    enable_captions: bool = True,
+    watermark_text: Optional[str] = None,
+    output_dir: Optional[Path] = None,
+    cached_segments: Optional[List[TranscriptSegment]] = None,
+    oauth_token: Optional[str] = None,
+    progress_cb: Optional[ProgressCallback] = None,
+) -> tuple[VodMetadata, List[ClipResult], List[TranscriptSegment], PipelineEvalReport]:
+    """
+    Execute the 5-stage pipeline and return (metadata, rendered_clips, transcript_segments, eval_report).
+    """
+    settings = get_settings()
+    out_dir = output_dir or settings.OUTPUT_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="tv_job_") as tmp:
+        work_dir = Path(tmp)
+
+        # Stage 0: Metadata + Chat Only
+        _emit(progress_cb, "ingest", 10, "Fetching Twitch VOD metadata and chat replay...")
+        meta = fetch_vod_metadata(vod_url_or_id)
+        chat_path = download_chat_only(
+            meta.vod_id,
+            work_dir / "chat",
+            oauth_token=oauth_token,
+            vod_duration=meta.duration_seconds,
+        )
+
+        # Stage 1: Twitch-Native Hype Detection (preset-aware)
+        _emit(progress_cb, "hype", 25, "Analyzing Twitch chat emotes and velocity spikes...")
+        messages, hype_moments = analyze_chat_hype(
+            chat_path, meta.duration_seconds, preset=preset.value
+        )
+
+        # Stage 2: Transcript & Candidate Discovery
+        segments: List[TranscriptSegment] = cached_segments or []
+        candidates: List[CandidateWindow] = []
+
+        if scan_mode == ScanMode.DEEP_FREEFORM or custom_prompt.strip():
+            if not segments:
+                _emit(progress_cb, "transcribe", 40, "Extracting audio and transcribing via Groq Whisper...")
+                audio_src = meta.audio_url or meta.hls_low_url
+                if not audio_src:
+                    raise RuntimeError("No audio or HLS stream URL found for VOD")
+                full_audio = extract_audio_mp3(audio_src, work_dir / "full_audio.mp3")
+                segments = transcribe_audio_file(full_audio)
+
+            _emit(progress_cb, "discover", 55, "Matching transcript and chat spikes to your prompt...")
+            candidates = discover_candidates_from_map(
+                segments=segments,
+                hype_moments=hype_moments,
+                vod_duration=meta.duration_seconds,
+                preset=preset,
+                custom_prompt=custom_prompt,
+                max_candidates=settings.MAX_CANDIDATE_WINDOWS,
+            )
+        else:
+            # Preset Hype Mode: Transcribe top 12 peak-anchored windows (~$0.007)
+            _emit(progress_cb, "transcribe", 40, "Transcribing top hype windows via Groq Whisper...")
+            top_moments = hype_moments[: settings.MAX_CANDIDATE_WINDOWS]
+            audio_src = meta.audio_url or meta.hls_low_url
+            for idx, m in enumerate(top_moments):
+                dur = min(40.0, max(20.0, m.end_time - m.start_time))
+                win_audio = extract_audio_mp3(
+                    audio_src,
+                    work_dir / f"win_{idx}.mp3",
+                    start_time=m.start_time,
+                    duration=dur,
+                )
+                win_segs = transcribe_audio_file(win_audio, offset_seconds=m.start_time)
+                segments.extend(win_segs)
+                win_words = [w for s in win_segs for w in s.words]
+                candidates.append(
+                    CandidateWindow(
+                        candidate_id=idx,
+                        start_time=m.start_time,
+                        end_time=m.start_time + dur,
+                        reason=f"Chat spike z={m.velocity_zscore:.1f} ({','.join(m.top_emotes[:3])})",
+                        hype_moment=m,
+                        transcript_text=" ".join(s.text for s in win_segs),
+                        words=win_words,
+                    )
+                )
+
+        if segments and candidates:
+            all_words = [w for s in segments for w in s.words]
+            for c in candidates:
+                if not c.words:
+                    c.words = [w for w in all_words if c.start_time - 0.1 <= w.start <= c.end_time + 0.1]
+
+        # Stage 2.5: Cheap text-only triage to prioritize non-silent, funny/engaging windows
+        batch1 = triage_candidates_by_transcript(
+            candidates,
+            preset=preset,
+            custom_prompt=custom_prompt,
+            top_k=settings.MAX_MULTIMODAL_CANDIDATES,
+        )
+        batch1_ids = {c.candidate_id for c in batch1}
+        batch2 = [c for c in candidates if c.candidate_id not in batch1_ids]
+
+        # Stage 3: Low-res multimodal verification + multi-batch expansion if needed
+        _emit(progress_cb, "verify", 70, "Verifying top candidates with Gemini multimodal AI...")
+        low_url = meta.hls_low_url or meta.hls_high_url
+        evaluated_all: List[RankedClip] = []
+
+        def _verify_batch(batch: List[CandidateWindow]) -> List[RankedClip]:
+            if not batch:
+                return []
+            for c in batch:
+                dur = min(45.0, max(15.0, c.end_time - c.start_time))
+                proxy_path = work_dir / f"proxy_{c.candidate_id}.mp4"
+                extract_hls_segment(low_url, proxy_path, c.start_time, dur, reencode_low_res=True)
+                c.proxy_clip_path = str(proxy_path)
+            return verify_and_rank_clips(
+                candidates=batch,
+                preset=preset,
+                custom_prompt=custom_prompt,
+                ai_mode=ai_mode,
+            )
+
+        evaluated_all.extend(_verify_batch(batch1))
+        passing = [c for c in evaluated_all if _passes_quality_gate(c, min_score, min_confidence)]
+
+        if len(passing) < max_clips and batch2:
+            _emit(progress_cb, "verify", 78, "Expanding search to secondary candidates to meet quality gate...")
+            evaluated_all.extend(_verify_batch(batch2[: settings.MAX_MULTIMODAL_CANDIDATES]))
+            passing = [c for c in evaluated_all if _passes_quality_gate(c, min_score, min_confidence)]
+
+        passing.sort(
+            key=lambda c: (c.overall_score * 0.6 + c.intent_match_score * 0.4),
+            reverse=True,
+        )
+
+        if not passing and allow_fallback_if_none_pass:
+            evaluated_all.sort(key=lambda c: c.overall_score, reverse=True)
+            final_clips = evaluated_all[:max_clips]
+        else:
+            final_clips = passing[:max_clips]
+
+        for idx, clip in enumerate(final_clips, 1):
+            clip.rank = idx
+
+        # Build structured eval report for observability
+        eval_by_cid = {r.candidate_id: r for r in evaluated_all}
+        selected_ids = {c.candidate_id for c in final_clips}
+        eval_records: List[CandidateEvalRecord] = []
+        for c in candidates:
+            r = eval_by_cid.get(c.candidate_id)
+            if c.candidate_id in selected_ids:
+                decision = "selected"
+            elif r is not None:
+                decision = "rejected_by_gate"
+            else:
+                decision = "not_verified"
+            eval_records.append(
+                CandidateEvalRecord(
+                    candidate_id=c.candidate_id,
+                    start_time=c.start_time,
+                    end_time=c.end_time,
+                    peak_time=c.hype_moment.peak_time if c.hype_moment else None,
+                    chat_zscore=c.hype_moment.velocity_zscore if c.hype_moment else 0.0,
+                    top_emotes=c.hype_moment.top_emotes if c.hype_moment else [],
+                    transcript_text=c.transcript_text,
+                    overall_score=r.overall_score if r else None,
+                    confidence=r.confidence if r else None,
+                    intent_match_score=r.intent_match_score if r else None,
+                    standalone_approved=r.standalone_approved if r else None,
+                    proof_of_humor=r.proof_of_humor if r else "",
+                    decision=decision,
+                )
+            )
+
+        avg_score = (
+            sum(c.overall_score for c in final_clips) / len(final_clips) if final_clips else 0.0
+        )
+        avg_conf = (
+            sum(c.confidence for c in final_clips) / len(final_clips) if final_clips else 0.0
+        )
+        eval_report = PipelineEvalReport(
+            vod_id=meta.vod_id,
+            vod_title=meta.title,
+            preset=preset.value,
+            custom_prompt=custom_prompt,
+            ai_mode=ai_mode.value,
+            total_chat_messages=len(messages),
+            total_hype_moments=len(hype_moments),
+            candidates_evaluated=len(evaluated_all),
+            clips_passed_gate=len(passing),
+            avg_selected_score=round(avg_score, 2),
+            avg_selected_confidence=round(avg_conf, 1),
+            candidates=eval_records,
+        )
+        eval_path = out_dir / f"vod_{meta.vod_id}_eval_report.json"
+        eval_path.write_text(json.dumps(eval_report.model_dump(), indent=2), encoding="utf-8")
+
+        # Stage 4: Render final clips that passed quality gate
+        _emit(progress_cb, "render", 88, f"Rendering {len(final_clips)} vertical 1080p clips...")
+        high_url = meta.hls_high_url or meta.hls_low_url
+        results: List[ClipResult] = []
+
+        for clip in final_clips:
+            dur = max(10.0, clip.end_time - clip.start_time)
+            hq_seg = work_dir / f"hq_{clip.rank}.mp4"
+            extract_hls_segment(high_url, hq_seg, clip.start_time, dur, reencode_low_res=False)
+
+            out_mp4 = out_dir / f"vod_{meta.vod_id}_clip_{clip.rank}_score_{clip.overall_score:.1f}.mp4"
+            mp4_path, thumb_path = render_vertical_clip(
+                source_video_path=hq_seg,
+                output_path=out_mp4,
+                clip=clip,
+                start_offset_in_source=0.0,
+                watermark_text=watermark_text,
+                enable_captions=enable_captions,
+            )
+            results.append(
+                ClipResult(
+                    clip=clip,
+                    local_path=str(mp4_path),
+                    thumbnail_path=str(thumb_path) if thumb_path else None,
+                    duration_seconds=dur,
+                    file_size_bytes=mp4_path.stat().st_size,
+                )
+            )
+
+        _emit(progress_cb, "complete", 100, f"Generated {len(results)} clips (passed gate: {len(passing)}/{len(evaluated_all)})")
+        return meta, results, segments, eval_report

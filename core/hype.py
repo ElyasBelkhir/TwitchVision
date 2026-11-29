@@ -1,0 +1,281 @@
+"""
+Stage 1: Twitch-Native Hype & Audio Energy Detector
+Replaces raw VADER thresholds with:
+- Twitch emote & reaction lexicon (KEKW, OMEGALUL, LULW, ICANT, PogU, etc.)
+- Rolling median/MAD velocity Z-score (adapts to any stream size)
+- Unique chatter diversity weighting (filters single-bot spam)
+- Reaction-lag lookback [-20s, +15s] around spike peak
+"""
+import json
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+import nltk
+import numpy as np
+from nltk.sentiment.vader import SentimentIntensityAnalyzer
+
+from core.config import get_settings
+from core.models import ChatMessage, HypeMoment
+
+try:
+    nltk.data.find("sentiment/vader_lexicon.zip")
+except LookupError:
+    nltk.download("vader_lexicon", quiet=True)
+
+# Weighted Twitch reaction lexicon (case-insensitive token match)
+TWITCH_EMOTE_WEIGHTS: Dict[str, float] = {
+    "omegalul": 1.0,
+    "kekw": 1.0,
+    "lulw": 0.95,
+    "lul": 0.85,
+    "icant": 1.0,
+    "lmao": 0.9,
+    "lmfao": 0.95,
+    "pepelaugh": 0.9,
+    "pog": 0.8,
+    "pogu": 0.85,
+    "pogchamp": 0.8,
+    "pagman": 0.8,
+    "monkaw": 0.75,
+    "monkas": 0.7,
+    "pepega": 0.75,
+    "clueless": 0.7,
+    "aware": 0.75,
+    "catjam": 0.55,
+    "ez": 0.45,
+    "rip": 0.7,
+    "nooo": 0.8,
+    "what": 0.5,
+    "bruh": 0.65,
+    "w": 0.4,
+    "l": 0.4,
+}
+
+COMEDY_EMOTES = {"omegalul", "kekw", "lulw", "lul", "icant", "lmao", "lmfao", "pepelaugh", "pepega", "clueless"}
+HYPE_EMOTES = {"pog", "pogu", "pogchamp", "pagman", "ez", "w", "what", "monkaw"}
+
+_ELONGATED_RE = re.compile(r"(.)\1{3,}", re.IGNORECASE)
+_QUESTION_SPAM_RE = re.compile(r"\?{2,}")
+
+
+def score_twitch_message(text: str, sia: SentimentIntensityAnalyzer) -> Tuple[float, float, List[str]]:
+    """
+    Return (vader_compound, twitch_emote_score [0..1], matched_emotes).
+    """
+    vader = float(sia.polarity_scores(text)["compound"])
+    tokens = re.findall(r"[A-Za-z0-9_]+", text.lower())
+
+    matched = []
+    emote_total = 0.0
+    for tok in tokens:
+        if tok in TWITCH_EMOTE_WEIGHTS:
+            matched.append(tok.upper())
+            emote_total += TWITCH_EMOTE_WEIGHTS[tok]
+
+    # Bonus for ALL-CAPS shouting, elongated words ("NOOOOO"), or "???" bursts
+    alpha_chars = [c for c in text if c.isalpha()]
+    if len(alpha_chars) >= 4 and sum(1 for c in alpha_chars if c.isupper()) / len(alpha_chars) >= 0.8:
+        emote_total += 0.35
+    if _ELONGATED_RE.search(text):
+        emote_total += 0.25
+    if _QUESTION_SPAM_RE.search(text):
+        emote_total += 0.25
+
+    emote_score = min(emote_total, 1.0)
+    return vader, emote_score, matched
+
+
+def parse_chat_file(chat_path: Path) -> List[ChatMessage]:
+    """Parse Twitch verbose_chat.json into sorted ChatMessage models."""
+    with open(chat_path, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+
+    comments = raw if isinstance(raw, list) else raw.get("comments", [])
+    sia = SentimentIntensityAnalyzer()
+    messages: List[ChatMessage] = []
+
+    for msg in comments:
+        try:
+            ts = float(msg.get("contentOffsetSeconds", msg.get("content_offset_seconds", 0)))
+            commenter = msg.get("commenter") or {}
+            username = commenter.get("displayName") or commenter.get("display_name") or "unknown"
+            msg_obj = msg.get("message") or {}
+            fragments = msg_obj.get("fragments") or []
+            if fragments:
+                text = " ".join(frag.get("text", "") for frag in fragments).strip()
+            else:
+                text = (msg_obj.get("body") or "").strip()
+
+            if not text:
+                continue
+
+            vader, emote_score, _ = score_twitch_message(text, sia)
+            messages.append(
+                ChatMessage(
+                    timestamp=ts,
+                    username=username,
+                    text=text,
+                    sentiment=vader,
+                    emote_score=emote_score,
+                )
+            )
+        except Exception:
+            continue
+
+    messages.sort(key=lambda m: m.timestamp)
+    return messages
+
+
+def detect_hype_moments(
+    messages: List[ChatMessage],
+    vod_duration: float,
+    window_size: int | None = None,
+    step_size: int | None = None,
+    min_messages: int | None = None,
+    preset: str = "funniest",
+) -> List[HypeMoment]:
+    """
+    Detect hype spikes using adaptive velocity Z-score + Twitch emote density + unique chatters.
+    Aligns clip windows around [-lookback, +lookahead] from the spike peak.
+    """
+    if not messages or vod_duration <= 0:
+        return []
+
+    settings = get_settings()
+    win = window_size or settings.HYPE_WINDOW_SIZE_SEC
+    step = step_size or settings.HYPE_STEP_SIZE_SEC
+    min_msgs = min_messages or settings.MIN_MESSAGES_PER_WINDOW
+
+    # Build 5s bucket counts to compute stream-wide baseline median & MAD
+    bucket_count = max(1, int(vod_duration // step) + 1)
+    bucket_msgs: List[List[ChatMessage]] = [[] for _ in range(bucket_count)]
+    for m in messages:
+        idx = min(max(0, int(m.timestamp // step)), bucket_count - 1)
+        bucket_msgs[idx].append(m)
+
+    counts = np.array([len(b) for b in bucket_msgs], dtype=float)
+    median_rate = float(np.median(counts))
+    mad = float(np.median(np.abs(counts - median_rate))) or 1.0
+
+    raw_moments: List[HypeMoment] = []
+    buckets_per_win = max(1, win // step)
+
+    for start_idx in range(0, max(1, bucket_count - buckets_per_win + 1)):
+        win_slice = bucket_msgs[start_idx : start_idx + buckets_per_win]
+        win_messages = [m for b in win_slice for m in b]
+        if len(win_messages) < min_msgs:
+            continue
+
+        win_counts = counts[start_idx : start_idx + buckets_per_win]
+        peak_offset = int(np.argmax(win_counts))
+        peak_time = (start_idx + peak_offset) * step + (step / 2.0)
+
+        velocity = len(win_messages) / float(win)
+        peak_bucket_count = float(win_counts[peak_offset])
+        zscore = (peak_bucket_count - median_rate) / (1.4826 * mad)
+
+        # Require an actual spike over stream baseline
+        if zscore < 1.5:
+            continue
+
+        avg_sentiment = float(np.mean([m.sentiment for m in win_messages]))
+        avg_emote = float(np.mean([m.emote_score for m in win_messages]))
+        peak_sentiment = float(np.max([max(m.sentiment, m.emote_score) for m in win_messages]))
+        unique_ratio = len({m.username for m in win_messages}) / len(win_messages)
+
+        # Extract top emotes in this window
+        emote_counter: Counter[str] = Counter()
+        comedy_hits = 0
+        for m in win_messages:
+            for tok in re.findall(r"[A-Za-z0-9_]+", m.text.lower()):
+                if tok in TWITCH_EMOTE_WEIGHTS:
+                    emote_counter[tok.upper()] += 1
+                    if tok in COMEDY_EMOTES:
+                        comedy_hits += 1
+        top_emotes = [e for e, _ in emote_counter.most_common(4)]
+        comedy_boost = min(comedy_hits / max(1, len(win_messages)), 1.0) if preset == "funniest" else 0.0
+
+        z_norm = min(max(zscore / 8.0, 0.0), 1.0)
+        vader_norm = min(max((avg_sentiment + 1.0) / 2.0, 0.0), 1.0)
+        composite = (
+            z_norm * 0.40
+            + avg_emote * 0.25
+            + comedy_boost * 0.20
+            + vader_norm * 0.05
+            + unique_ratio * 0.10
+        )
+
+        clip_start = max(0.0, peak_time - settings.REACTION_LOOKBACK_SEC)
+        clip_end = min(vod_duration, peak_time + settings.REACTION_LOOKAHEAD_SEC)
+
+        raw_moments.append(
+            HypeMoment(
+                start_time=clip_start,
+                end_time=clip_end,
+                peak_time=peak_time,
+                sentiment_score=avg_sentiment,
+                emote_score=avg_emote,
+                chat_velocity=velocity,
+                velocity_zscore=zscore,
+                unique_chatter_ratio=unique_ratio,
+                peak_sentiment=peak_sentiment,
+                message_count=len(win_messages),
+                top_emotes=top_emotes,
+                composite_score=composite,
+            )
+        )
+
+    merged = _merge_overlapping(raw_moments, vod_duration=vod_duration)
+    merged.sort(key=lambda m: m.composite_score, reverse=True)
+    return merged
+
+
+def _merge_overlapping(
+    moments: List[HypeMoment],
+    gap_sec: float = 8.0,
+    vod_duration: float = float("inf"),
+) -> List[HypeMoment]:
+    if not moments:
+        return []
+    settings = get_settings()
+    ordered = sorted(moments, key=lambda m: m.start_time)
+    merged: List[HypeMoment] = [ordered[0]]
+
+    for cur in ordered[1:]:
+        prev = merged[-1]
+        if cur.start_time <= prev.end_time + gap_sec:
+            # Keep the strongest peak_time and anchor a tight window around it
+            stronger = cur if cur.composite_score > prev.composite_score else prev
+            anchor_start = max(0.0, stronger.peak_time - settings.REACTION_LOOKBACK_SEC)
+            anchor_end = min(vod_duration, stronger.peak_time + settings.REACTION_LOOKAHEAD_SEC)
+            merged[-1] = HypeMoment(
+                start_time=anchor_start,
+                end_time=anchor_end,
+                peak_time=stronger.peak_time,
+                sentiment_score=(prev.sentiment_score + cur.sentiment_score) / 2.0,
+                emote_score=max(prev.emote_score, cur.emote_score),
+                chat_velocity=max(prev.chat_velocity, cur.chat_velocity),
+                velocity_zscore=max(prev.velocity_zscore, cur.velocity_zscore),
+                unique_chatter_ratio=max(prev.unique_chatter_ratio, cur.unique_chatter_ratio),
+                peak_sentiment=max(prev.peak_sentiment, cur.peak_sentiment),
+                message_count=max(prev.message_count, cur.message_count),
+                top_emotes=stronger.top_emotes,
+                composite_score=max(prev.composite_score, cur.composite_score),
+            )
+        else:
+            merged.append(cur)
+
+    return merged
+
+
+def analyze_chat_hype(
+    chat_path: Path,
+    vod_duration: float,
+    preset: str = "funniest",
+) -> Tuple[List[ChatMessage], List[HypeMoment]]:
+    """Parse chat JSON and return (messages, ranked_hype_moments)."""
+    messages = parse_chat_file(chat_path)
+    moments = detect_hype_moments(messages, vod_duration, preset=preset)
+    return messages, moments
