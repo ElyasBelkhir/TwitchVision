@@ -171,7 +171,7 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
                 type="button"
                 onClick={handleLoadContext}
                 disabled={loadingCtx}
-                className="flex w-full items-center justify-center gap-2 rounded-xl border border-violet-500/40 bg-violet-500/10 py-2 text-xs font-semibold text-violet-200 hover:bg-violet-500/20 disabled:opacity-50"
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 py-2 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-50"
               >
                 {loadingCtx ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -179,7 +179,7 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
                   <Film className="h-3.5 w-3.5" />
                 )}
                 <span>
-                  {loadingCtx ? "Loading ±15s VOD Context..." : "Load ±15s Surrounding Footage"}
+                  {loadingCtx ? "Loading ±15s Context..." : "Load ±15s Surrounding Footage"}
                 </span>
               </button>
             ) : (
@@ -209,7 +209,7 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
               <div className="relative h-3 w-full rounded-full bg-zinc-800">
                 <div
                   style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                  className="absolute top-0 h-full rounded-full bg-violet-500"
+                  className="absolute top-0 h-full rounded-full bg-cyan-500"
                 />
               </div>
 
@@ -223,7 +223,7 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
                     step={0.5}
                     value={trimStart}
                     onChange={(e) => setTrimStart(Number(e.target.value))}
-                    className="flex-1 accent-violet-500"
+                    className="flex-1 accent-cyan-500"
                   />
                   <div className="flex gap-1">
                     <button
@@ -252,7 +252,7 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
                     step={0.5}
                     value={trimEnd}
                     onChange={(e) => setTrimEnd(Number(e.target.value))}
-                    className="flex-1 accent-violet-500"
+                    className="flex-1 accent-cyan-500"
                   />
                   <div className="flex gap-1">
                     <button
@@ -321,7 +321,7 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
                     type="checkbox"
                     checked={showHookBanner}
                     onChange={(e) => setShowHookBanner(e.target.checked)}
-                    className="accent-violet-500"
+                    className="accent-cyan-500"
                   />
                   3s Banner
                 </label>
@@ -344,7 +344,7 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
               type="button"
               onClick={handleSubmit}
               disabled={submitting}
-              className="w-full rounded-xl bg-violet-600 py-2.5 text-sm font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+              className="w-full rounded-xl bg-cyan-600 py-2.5 text-sm font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
             >
               {submitting ? "Queueing Re-Render..." : "Re-Render at 1080p (1 credit)"}
             </button>

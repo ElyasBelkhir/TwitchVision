@@ -119,7 +119,7 @@ export default function ClipsPage() {
             </p>
           </div>
           {statusMsg && (
-            <div className="rounded-xl border border-violet-500/40 bg-violet-500/10 px-4 py-2 text-xs text-violet-200">
+            <div className="rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-4 py-2 text-xs text-cyan-200">
               {statusMsg}
             </div>
           )}
@@ -136,7 +136,7 @@ export default function ClipsPage() {
           />
         ) : clips.length === 0 ? (
           <div className="mt-8 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-8 text-center text-sm text-zinc-400">
-            No clips generated yet. Head to the Studio to clip your first VOD or live stream!
+            No clips generated yet. Head to the Studio to clip your first video or stream!
           </div>
         ) : (
           <>
@@ -144,7 +144,7 @@ export default function ClipsPage() {
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/60 px-4 py-3 text-xs">
               <div className="flex flex-wrap items-center gap-3">
                 <span className="flex items-center gap-1.5 font-semibold text-zinc-300">
-                  <SlidersHorizontal className="h-3.5 w-3.5 text-violet-400" />
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-cyan-400" />
                   Filter & Sort
                 </span>
                 <select
@@ -152,10 +152,10 @@ export default function ClipsPage() {
                   onChange={(e) => setVodFilter(e.target.value)}
                   className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-200"
                 >
-                  <option value="all">All VODs ({clips.length})</option>
+                  <option value="all">All Sources ({clips.length})</option>
                   {vodOptions.map((vod) => (
                     <option key={vod} value={vod}>
-                      VOD: {vod}
+                      Source: {vod}
                     </option>
                   ))}
                 </select>
@@ -195,7 +195,7 @@ export default function ClipsPage() {
                     <div className="flex flex-1 flex-col justify-between p-4">
                       <div>
                         <div className="flex items-center justify-between text-xs">
-                          <span className="rounded bg-violet-500/20 px-2 py-0.5 font-semibold text-violet-300">
+                          <span className="rounded bg-cyan-500/20 px-2 py-0.5 font-semibold text-cyan-300">
                             Score {clip.overall_score.toFixed(1)}/10
                           </span>
                           <span className="text-zinc-400">
@@ -232,7 +232,7 @@ export default function ClipsPage() {
                               onClick={() =>
                                 setExpandedTranscriptId(isExpanded ? null : clip.id)
                               }
-                              className="flex items-center gap-1 text-[11px] font-medium text-violet-400 hover:text-violet-300"
+                              className="flex items-center gap-1 text-[11px] font-medium text-cyan-400 hover:text-cyan-300"
                             >
                               {isExpanded ? (
                                 <ChevronUp className="h-3 w-3" />

@@ -24,11 +24,11 @@ export function Navbar({ user, onSignOut }: NavbarProps) {
     <header className="sticky top-0 z-40 border-b border-zinc-800 bg-zinc-950/90 backdrop-blur">
       <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
         <Link href="/" className="flex items-center gap-2 font-bold tracking-tight text-white">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-violet-600">
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-600">
             <Clapperboard className="h-4 w-4 text-white" />
           </span>
           <span>TwitchVision</span>
-          <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-violet-300">
+          <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-cyan-300">
             Beta
           </span>
         </Link>
@@ -59,9 +59,9 @@ export function Navbar({ user, onSignOut }: NavbarProps) {
             <>
               <Link
                 href="/billing"
-                className="flex items-center gap-1.5 rounded-full border border-violet-500/30 bg-violet-500/10 px-3 py-1 text-xs font-semibold text-violet-200"
+                className="flex items-center gap-1.5 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-3 py-1 text-xs font-semibold text-cyan-200"
               >
-                <Coins className="h-3.5 w-3.5 text-violet-400" />
+                <Coins className="h-3.5 w-3.5 text-cyan-400" />
                 <span>{user.credit_balance} credits</span>
               </Link>
               <button

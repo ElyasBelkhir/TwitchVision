@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "TwitchVision — AI Twitch VOD Clipper",
+  title: "TwitchVision — AI Stream & Video Clipper",
   description:
-    "Turn hours of Twitch VODs into vertical TikToks, Reels, and Shorts using chat hype, Whisper captions, and Gemini multimodal curation.",
+    "Turn Twitch streams, VODs, and YouTube videos into vertical TikToks, Reels, and Shorts using hype detection, Whisper captions, and AI curation.",
 };
 
 export default function RootLayout({

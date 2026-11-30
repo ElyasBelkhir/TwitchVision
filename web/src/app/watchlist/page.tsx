@@ -149,7 +149,7 @@ export default function WatchlistPage() {
 
               <button
                 type="submit"
-                className="flex items-center gap-2 rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-violet-500"
+                className="flex items-center gap-2 rounded-xl bg-cyan-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-cyan-500"
               >
                 <Plus className="h-4 w-4" />
                 <span>Add to Watchlist</span>

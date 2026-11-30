@@ -327,10 +327,10 @@ export default function StudioPage() {
       <main className="mx-auto max-w-5xl px-4 py-8">
         <div className="mb-8 text-center">
           <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
-            Turn Long Twitch VODs into Viral Shorts
+            Turn Long Streams & Videos into Viral Shorts
           </h1>
           <p className="mx-auto mt-2 max-w-2xl text-sm text-zinc-400">
-            Free chat hype scan first. Only spend credits when you generate 1080p vertical clips with facecam split-screen and burned captions.
+            Free hype scan first. Only spend credits when you generate 1080p vertical clips with smart facecam framing and burned captions.
           </p>
         </div>
 
@@ -359,7 +359,7 @@ export default function StudioPage() {
               className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5"
             >
               <label className="mb-2 block text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                1. Paste Twitch VOD, Live Channel, or YouTube URL
+                1. Paste YouTube Video, Twitch VOD, or Live Stream URL
               </label>
               <div className="flex flex-col gap-3 sm:flex-row">
                 <input
@@ -368,7 +368,7 @@ export default function StudioPage() {
                   placeholder="https://www.twitch.tv/tarik or youtube.com/watch?v=..."
                   value={vodUrl}
                   onChange={(e) => setVodUrl(e.target.value)}
-                  className="flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-3 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
+                  className="flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-3 text-sm text-white placeholder-zinc-500 focus:border-cyan-500 focus:outline-none"
                 />
                 <select
                   value={lookbackMinutes ?? ""}
@@ -378,7 +378,7 @@ export default function StudioPage() {
                   className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-3 text-sm text-white"
                   title="Scan window"
                 >
-                  <option value="">Full VOD</option>
+                  <option value="">Full Video / VOD</option>
                   <option value={30}>Last 30 Mins (Live)</option>
                   <option value={60}>Last 60 Mins (Live)</option>
                 </select>
@@ -390,7 +390,7 @@ export default function StudioPage() {
                   {previewLoading ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
-                    <Search className="h-4 w-4 text-violet-400" />
+                    <Search className="h-4 w-4 text-cyan-400" />
                   )}
                   <span>Free Hype Scan</span>
                 </button>
@@ -431,7 +431,7 @@ export default function StudioPage() {
                 <label className="mb-2 flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-zinc-400">
                   <span>2. What clips should the AI look for?</span>
                   {customPrompt.trim() && (
-                    <span className="rounded bg-violet-500/20 px-2 py-0.5 text-[10px] font-semibold normal-case text-violet-300">
+                    <span className="rounded bg-cyan-500/20 px-2 py-0.5 text-[10px] font-semibold normal-case text-cyan-300">
                       Using custom prompt below
                     </span>
                   )}
@@ -446,7 +446,7 @@ export default function StudioPage() {
                         onClick={() => setPreset(p.id)}
                         className={`rounded-xl border p-3 text-left transition ${
                           active
-                            ? "border-violet-500 bg-violet-500/15 text-white"
+                            ? "border-cyan-500 bg-cyan-500/15 text-white"
                             : "border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:border-zinc-700"
                         }`}
                       >
@@ -461,14 +461,14 @@ export default function StudioPage() {
               <div>
                 <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                   <label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                    <Wand2 className="h-3.5 w-3.5 text-violet-400" />
+                    <Wand2 className="h-3.5 w-3.5 text-cyan-400" />
                     <span>Optional Custom Freeform Prompt</span>
                   </label>
                   {customPrompt.trim() && (
                     <button
                       type="button"
                       onClick={handleSaveRecipe}
-                      className="flex items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-500/10 px-2 py-0.5 text-[11px] font-semibold text-violet-300 hover:bg-violet-500/20"
+                      className="flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-500/20"
                     >
                       <Plus className="h-3 w-3" />
                       <span>Save Recipe</span>
@@ -493,7 +493,7 @@ export default function StudioPage() {
                             setCustomPrompt(r.prompt);
                             setTargetDurationRange(r.length);
                           }}
-                          className="hover:text-violet-300"
+                          className="hover:text-cyan-300"
                         >
                           {r.label}
                         </button>
@@ -515,7 +515,7 @@ export default function StudioPage() {
                   placeholder='e.g. "Find moments where he talks about Valorant tournaments or laughs uncontrollably"'
                   value={customPrompt}
                   onChange={(e) => setCustomPrompt(e.target.value)}
-                  className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
+                  className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-cyan-500 focus:outline-none"
                 />
               </div>
 
@@ -565,7 +565,7 @@ export default function StudioPage() {
                       type="checkbox"
                       checked={enableCaptions}
                       onChange={(e) => setEnableCaptions(e.target.checked)}
-                      className="h-4 w-4 accent-violet-500"
+                      className="h-4 w-4 accent-cyan-500"
                     />
                   </label>
                 </div>
@@ -579,7 +579,7 @@ export default function StudioPage() {
 
               <div className="flex flex-col items-center justify-between gap-3 border-t border-zinc-800 pt-4 sm:flex-row">
                 <div className="flex items-center gap-2 text-sm text-zinc-300">
-                  <Coins className="h-4 w-4 text-violet-400" />
+                  <Coins className="h-4 w-4 text-cyan-400" />
                   <span>
                     Estimated Cost:{" "}
                     <strong className="text-white">{estimatedCredits} credits</strong>
@@ -591,7 +591,7 @@ export default function StudioPage() {
                   type="button"
                   onClick={handleGenerate}
                   disabled={jobLoading || !vodUrl.trim()}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-6 py-3 text-sm font-semibold text-white transition hover:bg-violet-500 disabled:opacity-50 sm:w-auto"
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-600 px-6 py-3 text-sm font-semibold text-white transition hover:bg-cyan-500 disabled:opacity-50 sm:w-auto"
                 >
                   {jobLoading ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
@@ -613,7 +613,7 @@ export default function StudioPage() {
                     ) : job.status === "failed" ? (
                       <AlertCircle className="h-5 w-5 text-red-400" />
                     ) : (
-                      <Loader2 className="h-5 w-5 animate-spin text-violet-400" />
+                      <Loader2 className="h-5 w-5 animate-spin text-cyan-400" />
                     )}
                     <span className="font-semibold text-white capitalize">
                       Job {job.status}: {job.stage}
@@ -636,7 +636,7 @@ export default function StudioPage() {
                             isDone
                               ? "bg-emerald-500"
                               : isActive
-                                ? "animate-pulse bg-violet-500"
+                                ? "animate-pulse bg-cyan-500"
                                 : "bg-zinc-800"
                           }`}
                         />
@@ -645,7 +645,7 @@ export default function StudioPage() {
                             isDone
                               ? "text-emerald-400"
                               : isActive
-                                ? "text-violet-300"
+                                ? "text-cyan-300"
                                 : "text-zinc-500"
                           }`}
                         >
@@ -680,7 +680,7 @@ export default function StudioPage() {
             {recentJobs.length > 0 && (
               <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
                 <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                  <Clock className="h-3.5 w-3.5 text-violet-400" />
+                  <Clock className="h-3.5 w-3.5 text-cyan-400" />
                   <span>Recent Jobs</span>
                 </div>
                 <div className="divide-y divide-zinc-800/70">
@@ -696,7 +696,7 @@ export default function StudioPage() {
                               ? "bg-emerald-500/15 text-emerald-300"
                               : rj.status === "failed"
                                 ? "bg-red-500/15 text-red-300"
-                                : "bg-violet-500/15 text-violet-300"
+                                : "bg-cyan-500/15 text-cyan-300"
                           }`}
                         >
                           {rj.status}
@@ -709,7 +709,7 @@ export default function StudioPage() {
                         {rj.status === "completed" ? (
                           <Link
                             href={`/clips?job_id=${rj.id}`}
-                            className="flex items-center gap-1 font-semibold text-violet-400 hover:text-violet-300"
+                            className="flex items-center gap-1 font-semibold text-cyan-400 hover:text-cyan-300"
                           >
                             <span>View Clips</span>
                             <ExternalLink className="h-3 w-3" />
@@ -721,7 +721,7 @@ export default function StudioPage() {
                               setJob(rj);
                               localStorage.setItem(ACTIVE_JOB_KEY, rj.id);
                             }}
-                            className="font-semibold text-violet-400 hover:text-violet-300"
+                            className="font-semibold text-cyan-400 hover:text-cyan-300"
                           >
                             Track Progress
                           </button>

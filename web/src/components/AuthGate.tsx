@@ -30,13 +30,13 @@ export function AuthGate({ onSuccess }: AuthGateProps) {
 
   return (
     <div className="mx-auto mt-14 max-w-md rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 shadow-xl">
-      <div className="mb-4 flex items-center gap-2 text-violet-400">
+      <div className="mb-4 flex items-center gap-2 text-cyan-400">
         <Sparkles className="h-5 w-5" />
         <span className="text-xs font-semibold uppercase tracking-wider">Get Started Free</span>
       </div>
       <h2 className="text-xl font-bold text-white">Sign in to TwitchVision</h2>
       <p className="mt-1 text-sm text-zinc-400">
-        Start with <span className="font-semibold text-violet-300">10 free credits</span>. Paste any Twitch VOD and find viral clips in minutes.
+        Start with <span className="font-semibold text-cyan-300">10 free credits</span>. Paste any YouTube video, Twitch VOD, or live stream and find viral clips in minutes.
       </p>
 
       <form onSubmit={handleSubmit} className="mt-5 space-y-3">
@@ -46,13 +46,13 @@ export function AuthGate({ onSuccess }: AuthGateProps) {
           placeholder="you@example.com"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
-          className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
+          className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-cyan-500 focus:outline-none"
         />
         {error && <p className="text-xs text-red-400">{error}</p>}
         <button
           type="submit"
           disabled={loading}
-          className="w-full rounded-xl bg-violet-600 py-2.5 text-sm font-semibold text-white transition hover:bg-violet-500 disabled:opacity-50"
+          className="w-full rounded-xl bg-cyan-600 py-2.5 text-sm font-semibold text-white transition hover:bg-cyan-500 disabled:opacity-50"
         >
           {loading ? "Signing in..." : "Continue with Email"}
         </button>

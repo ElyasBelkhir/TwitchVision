@@ -117,7 +117,7 @@ export function TopChannelsBar({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <div className="mr-1 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-            <Flame className="h-3.5 w-3.5 text-violet-400" />
+            <Flame className="h-3.5 w-3.5 text-cyan-400" />
             <span>Discover</span>
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -130,7 +130,7 @@ export function TopChannelsBar({
                   onClick={() => onCategoryChange(cat.id)}
                   className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
                     active
-                      ? "bg-violet-600 text-white"
+                      ? "bg-cyan-600 text-white"
                       : "border border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-zinc-700 hover:text-white"
                   }`}
                 >
@@ -152,10 +152,10 @@ export function TopChannelsBar({
               setQuery(e.target.value);
               setExpandedStreamer(null);
             }}
-            className="w-full rounded-xl border border-zinc-800 bg-zinc-950 py-2 pl-8 pr-8 text-xs text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
+            className="w-full rounded-xl border border-zinc-800 bg-zinc-950 py-2 pl-8 pr-8 text-xs text-white placeholder-zinc-500 focus:border-cyan-500 focus:outline-none"
           />
           {searching ? (
-            <Loader2 className="absolute right-2.5 top-2.5 h-3.5 w-3.5 animate-spin text-violet-400" />
+            <Loader2 className="absolute right-2.5 top-2.5 h-3.5 w-3.5 animate-spin text-cyan-400" />
           ) : query ? (
             <button
               type="button"
@@ -265,7 +265,7 @@ export function TopChannelsBar({
                                 className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] text-zinc-300 hover:bg-zinc-800"
                               >
                                 <span className="flex min-w-0 items-center gap-1.5">
-                                  <Video className="h-3 w-3 shrink-0 text-violet-400" />
+                                  <Video className="h-3 w-3 shrink-0 text-cyan-400" />
                                   <span className="truncate">{v.title}</span>
                                 </span>
                                 <span className="shrink-0 text-[10px] text-zinc-500">
@@ -302,7 +302,7 @@ export function TopChannelsBar({
               key={ch.login}
               type="button"
               onClick={() => onSelectChannel(ch)}
-              className="group flex shrink-0 items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-left transition hover:border-violet-500/70 hover:bg-zinc-900"
+              className="group flex shrink-0 items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-left transition hover:border-cyan-500/70 hover:bg-zinc-900"
             >
               {ch.avatar_url ? (
                 <img
@@ -318,7 +318,7 @@ export function TopChannelsBar({
 
               <div className="min-w-[115px] max-w-[165px]">
                 <div className="flex items-center gap-1.5">
-                  <span className="truncate text-sm font-semibold text-white group-hover:text-violet-300">
+                  <span className="truncate text-sm font-semibold text-white group-hover:text-cyan-300">
                     {ch.display_name}
                   </span>
                   {ch.is_live && (
