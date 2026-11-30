@@ -40,6 +40,7 @@ class VodMetadata(BaseModel):
     title: str = ""
     channel: str = ""
     duration_seconds: float
+    is_live: bool = False
     hls_low_url: Optional[str] = None
     hls_high_url: Optional[str] = None
     audio_url: Optional[str] = None

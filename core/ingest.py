@@ -34,15 +34,83 @@ class VodAccessError(RuntimeError):
     """Raised when a Twitch VOD is private, deleted, or subscriber-gated."""
 
 
+_CHANNEL_URL_RE = re.compile(
+    r"^(?:https?://)?(?:www\.)?twitch\.tv/([A-Za-z0-9_]{3,25})(?:/.*|\?.*)?$",
+    re.IGNORECASE,
+)
+
+
+def extract_channel_login(vod_or_channel: str) -> Optional[str]:
+    """Extract Twitch channel login if input is a channel URL (not /videos/<id>) or @handle."""
+    cleaned = vod_or_channel.strip()
+    if re.search(r"/videos/\d+", cleaned) or cleaned.isdigit():
+        return None
+    if cleaned.startswith("@") and re.fullmatch(r"@[A-Za-z0-9_]{3,25}", cleaned):
+        return cleaned[1:].lower()
+    m = _CHANNEL_URL_RE.match(cleaned)
+    if m:
+        login = m.group(1).lower()
+        if login not in {"videos", "directory", "settings", "subscriptions"}:
+            return login
+    return None
+
+
+def resolve_live_channel_vod(channel_login: str) -> tuple[str, bool]:
+    """
+    Resolve a live Twitch channel to its active in-progress archive VOD ID.
+    Returns (vod_id, is_live). Raises VodAccessError if offline or VOD archiving is disabled.
+    """
+    login = channel_login.strip().lower().lstrip("@")
+    query = """
+    query($login: String!) {
+      user(login: $login) {
+        id
+        stream { id }
+        videos(first: 1, type: ARCHIVE) {
+          edges {
+            node { id lengthSeconds }
+          }
+        }
+      }
+    }
+    """
+    with httpx.Client(timeout=10.0, headers={"Client-ID": TWITCH_PUBLIC_CLIENT_ID}) as client:
+        resp = client.post(
+            "https://gql.twitch.tv/gql",
+            json={"query": query, "variables": {"login": login}},
+        )
+        if resp.status_code != 200:
+            raise VodAccessError(f"Failed to check live channel '{login}' ({resp.status_code})")
+        user = (resp.json().get("data") or {}).get("user")
+        if not user:
+            raise VodAccessError(f"Twitch channel '{login}' not found.")
+        is_live = bool(user.get("stream"))
+        edges = ((user.get("videos") or {}).get("edges")) or []
+        if not is_live:
+            raise VodAccessError(
+                f"Channel '{login}' is currently offline. Paste a VOD URL or wait until they go live."
+            )
+        if not edges:
+            raise VodAccessError(
+                f"Channel '{login}' is live, but VOD archiving ('Store Past Broadcasts') is disabled."
+            )
+        vod_id = str(edges[0]["node"]["id"])
+        return vod_id, True
+
+
 def extract_vod_id(vod_url: str) -> str:
-    """Extract numeric Twitch VOD ID from a URL or raw ID string."""
+    """Extract numeric Twitch VOD ID from a URL, raw ID, or live channel URL."""
     cleaned = vod_url.strip()
     match = re.search(r"/videos/(\d+)", cleaned)
     if match:
         return match.group(1)
     if cleaned.isdigit():
         return cleaned
-    raise ValueError(f"Invalid Twitch VOD URL or ID: {vod_url}")
+    channel = extract_channel_login(cleaned)
+    if channel:
+        vod_id, _ = resolve_live_channel_vod(channel)
+        return vod_id
+    raise ValueError(f"Invalid Twitch VOD or channel URL: {vod_url}")
 
 
 def normalize_vod_url(vod_url_or_id: str) -> str:
@@ -54,8 +122,14 @@ def normalize_vod_url(vod_url_or_id: str) -> str:
 def fetch_vod_metadata(vod_url_or_id: str) -> VodMetadata:
     """
     Resolve VOD metadata and HLS stream URLs using yt-dlp without downloading video.
+    Supports both VOD URLs/IDs and live Twitch channel URLs.
     """
-    vod_id = extract_vod_id(vod_url_or_id)
+    channel_login = extract_channel_login(vod_url_or_id)
+    is_live = False
+    if channel_login:
+        vod_id, is_live = resolve_live_channel_vod(channel_login)
+    else:
+        vod_id = extract_vod_id(vod_url_or_id)
     url = normalize_vod_url(vod_id)
 
     cmd = [_resolve_bin("yt-dlp"), "--dump-single-json", "--no-playlist", "--no-warnings", url]
@@ -85,6 +159,7 @@ def fetch_vod_metadata(vod_url_or_id: str) -> VodMetadata:
         title=info.get("title") or f"VOD {vod_id}",
         channel=info.get("uploader") or info.get("channel") or "",
         duration_seconds=float(info.get("duration") or 0.0),
+        is_live=is_live or bool(info.get("is_live")),
         hls_low_url=hls_low_url,
         hls_high_url=hls_high_url,
         audio_url=audio_url,
@@ -192,6 +267,7 @@ def download_chat_only(
     work_dir: Path,
     oauth_token: Optional[str] = None,
     vod_duration: float = 0.0,
+    start_offset_sec: float = 0.0,
 ) -> Path:
     """
     Download only the Twitch chat replay JSON directly via Twitch GQL using
@@ -200,9 +276,10 @@ def download_chat_only(
     from concurrent.futures import ThreadPoolExecutor
 
     work_dir.mkdir(parents=True, exist_ok=True)
-    existing = _find_chat_file(work_dir, vod_id)
-    if existing:
-        return existing
+    if start_offset_sec <= 0.0:
+        existing = _find_chat_file(work_dir, vod_id)
+        if existing:
+            return existing
 
     headers = {"Client-ID": TWITCH_PUBLIC_CLIENT_ID}
     token = oauth_token or os.getenv("TWITCH_OAUTH_TOKEN")
@@ -212,7 +289,7 @@ def download_chat_only(
     total_sec = vod_duration if vod_duration > 0 else 14400.0
     slice_len = 1800.0  # 30-minute slices
     slices = []
-    cur = 0.0
+    cur = max(0.0, start_offset_sec)
     while cur < total_sec:
         slices.append((cur, min(total_sec + 5.0, cur + slice_len)))
         cur += slice_len

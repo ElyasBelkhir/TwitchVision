@@ -33,6 +33,7 @@ def main() -> None:
     )
     parser.add_argument("--max-clips", type=int, default=3)
     parser.add_argument("--no-captions", action="store_true")
+    parser.add_argument("--lookback-minutes", type=int, default=None, help="Scan only last N minutes (great for live streams)")
     parser.add_argument("--output-dir", default=None, help="Custom output directory")
     args = parser.parse_args()
 
@@ -47,6 +48,7 @@ def main() -> None:
         scan_mode=ScanMode(args.scan_mode),
         max_clips=args.max_clips,
         enable_captions=not args.no_captions,
+        lookback_minutes=args.lookback_minutes,
         output_dir=Path(args.output_dir) if args.output_dir else None,
         progress_cb=on_progress,
     )

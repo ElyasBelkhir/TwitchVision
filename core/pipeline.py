@@ -76,6 +76,7 @@ def run_clipping_pipeline(
     min_confidence: float = 65.0,
     allow_fallback_if_none_pass: bool = False,
     enable_captions: bool = True,
+    lookback_minutes: Optional[int] = None,
     watermark_text: Optional[str] = None,
     output_dir: Optional[Path] = None,
     cached_segments: Optional[List[TranscriptSegment]] = None,
@@ -95,6 +96,19 @@ def run_clipping_pipeline(
         # Stage 0 & 1: Metadata + Chat (optional in deep_freeform mode)
         _emit(progress_cb, "ingest", 10, "Fetching Twitch VOD metadata and chat replay...")
         meta = fetch_vod_metadata(vod_url_or_id)
+        if meta.is_live and lookback_minutes is None:
+            lookback_minutes = 30
+        start_offset = (
+            max(0.0, meta.duration_seconds - (lookback_minutes * 60.0))
+            if lookback_minutes and meta.duration_seconds > 0
+            else 0.0
+        )
+        # Keep 15s safety buffer behind live edge so HLS segments are flushed
+        effective_end = (
+            max(0.0, meta.duration_seconds - 15.0)
+            if meta.is_live and meta.duration_seconds > 30.0
+            else meta.duration_seconds
+        )
         is_freeform = scan_mode == ScanMode.DEEP_FREEFORM or bool(custom_prompt.strip())
         messages = []
         hype_moments = []
@@ -103,16 +117,19 @@ def run_clipping_pipeline(
                 meta.vod_id,
                 work_dir / "chat",
                 oauth_token=oauth_token,
-                vod_duration=meta.duration_seconds,
+                vod_duration=effective_end,
+                start_offset_sec=start_offset,
             )
             _emit(progress_cb, "hype", 25, "Analyzing Twitch chat emotes and velocity spikes...")
             extra_emotes = fetch_channel_emotes(meta.channel) if meta.channel else None
             messages, hype_moments = analyze_chat_hype(
                 chat_path,
-                meta.duration_seconds,
+                effective_end,
                 preset=preset.value,
                 extra_comedy_emotes=extra_emotes,
             )
+            if start_offset > 0:
+                hype_moments = [m for m in hype_moments if m.peak_time >= start_offset]
         except VodAccessError:
             if not is_freeform:
                 raise
@@ -128,8 +145,13 @@ def run_clipping_pipeline(
                 audio_src = meta.audio_url or meta.hls_low_url
                 if not audio_src:
                     raise RuntimeError("No audio or HLS stream URL found for VOD")
-                full_audio = extract_audio_mp3(audio_src, work_dir / "full_audio.mp3")
-                segments = transcribe_audio_file(full_audio)
+                full_audio = extract_audio_mp3(
+                    audio_src,
+                    work_dir / "full_audio.mp3",
+                    start_time=start_offset if start_offset > 0 else None,
+                    duration=(effective_end - start_offset) if start_offset > 0 else None,
+                )
+                segments = transcribe_audio_file(full_audio, offset_seconds=start_offset)
 
             _emit(progress_cb, "discover", 55, "Matching transcript and chat spikes to your prompt...")
             candidates = discover_candidates_from_map(

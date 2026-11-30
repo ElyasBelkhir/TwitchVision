@@ -26,6 +26,7 @@ class PreviewRequest(BaseModel):
     scan_mode: ScanMode = ScanMode.PRESET_HYPE
     ai_mode: AIMode = AIMode.STANDARD
     max_clips: int = Field(default=3, ge=1, le=10)
+    lookback_minutes: int | None = Field(default=None, ge=5, le=180)
 
 
 class PreviewResponse(BaseModel):
@@ -33,6 +34,7 @@ class PreviewResponse(BaseModel):
     title: str
     channel: str
     duration_seconds: float
+    is_live: bool = False
     has_cached_transcript: bool
     estimated_credits: int
     hype_moments: List[HypeMoment]
@@ -75,30 +77,47 @@ async def preview_vod(
         )
 
     try:
-        meta = fetch_vod_metadata(vod_id)
+        meta = fetch_vod_metadata(body.vod_url)
+        effective_lookback = body.lookback_minutes or (30 if meta.is_live else None)
+        start_offset = (
+            max(0.0, meta.duration_seconds - effective_lookback * 60.0)
+            if effective_lookback and meta.duration_seconds > 0
+            else 0.0
+        )
         with tempfile.TemporaryDirectory(prefix="tv_prev_") as tmp:
             chat_path = download_chat_only(
-                vod_id, Path(tmp), vod_duration=meta.duration_seconds
+                vod_id,
+                Path(tmp),
+                vod_duration=meta.duration_seconds,
+                start_offset_sec=start_offset,
             )
             _, moments = analyze_chat_hype(chat_path, meta.duration_seconds)
+            if start_offset > 0:
+                moments = [m for m in moments if m.peak_time >= start_offset]
     except VodAccessError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Failed to inspect VOD: {e}") from e
 
     top_moments = moments[:20]
-    cache_row = VodCache(
-        vod_id=vod_id,
-        title=meta.title,
-        channel=meta.channel,
-        duration_seconds=meta.duration_seconds,
-        hype_summary_json=[m.model_dump() for m in top_moments],
-    )
-    await db.merge(cache_row)
-    await db.commit()
+    if not meta.is_live:
+        cache_row = VodCache(
+            vod_id=vod_id,
+            title=meta.title,
+            channel=meta.channel,
+            duration_seconds=meta.duration_seconds,
+            hype_summary_json=[m.model_dump() for m in top_moments],
+        )
+        await db.merge(cache_row)
+        await db.commit()
 
+    est_duration = (
+        min(meta.duration_seconds, effective_lookback * 60.0)
+        if effective_lookback
+        else meta.duration_seconds
+    )
     est = estimate_job_credits(
-        duration_seconds=meta.duration_seconds,
+        duration_seconds=est_duration,
         scan_mode=body.scan_mode,
         ai_mode=body.ai_mode,
         max_clips=body.max_clips,
@@ -109,6 +128,7 @@ async def preview_vod(
         title=meta.title,
         channel=meta.channel,
         duration_seconds=meta.duration_seconds,
+        is_live=meta.is_live,
         has_cached_transcript=False,
         estimated_credits=est,
         hype_moments=top_moments,

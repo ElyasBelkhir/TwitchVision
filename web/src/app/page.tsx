@@ -46,6 +46,7 @@ export default function StudioPage() {
   const [scanMode, setScanMode] = useState<ScanMode>("preset_hype");
   const [maxClips, setMaxClips] = useState(3);
   const [enableCaptions, setEnableCaptions] = useState(true);
+  const [lookbackMinutes, setLookbackMinutes] = useState<number | null>(null);
 
   const [preview, setPreview] = useState<VodPreviewResponse | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -95,8 +96,12 @@ export default function StudioPage() {
         scan_mode: effectiveScan,
         ai_mode: aiMode,
         max_clips: maxClips,
+        lookback_minutes: lookbackMinutes,
       });
       setPreview(data);
+      if (data.is_live && !lookbackMinutes) {
+        setLookbackMinutes(30);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to preview VOD");
     } finally {
@@ -119,6 +124,7 @@ export default function StudioPage() {
         scan_mode: effectiveScan,
         max_clips: maxClips,
         enable_captions: enableCaptions,
+        lookback_minutes: lookbackMinutes,
       });
       setJob(created);
       fetchMe().then(setUser).catch(() => {});
@@ -159,17 +165,29 @@ export default function StudioPage() {
               className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5"
             >
               <label className="mb-2 block text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                1. Paste Twitch VOD URL or ID
+                1. Paste Twitch VOD URL or Live Channel URL
               </label>
               <div className="flex flex-col gap-3 sm:flex-row">
                 <input
                   type="text"
                   required
-                  placeholder="https://www.twitch.tv/videos/2943572196"
+                  placeholder="https://www.twitch.tv/videos/2943572196 or https://www.twitch.tv/tarik"
                   value={vodUrl}
                   onChange={(e) => setVodUrl(e.target.value)}
                   className="flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-3 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"
                 />
+                <select
+                  value={lookbackMinutes ?? ""}
+                  onChange={(e) =>
+                    setLookbackMinutes(e.target.value ? Number(e.target.value) : null)
+                  }
+                  className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-3 text-sm text-white"
+                  title="Scan window"
+                >
+                  <option value="">Full VOD</option>
+                  <option value={30}>Last 30 Mins (Live)</option>
+                  <option value={60}>Last 60 Mins (Live)</option>
+                </select>
                 <button
                   type="submit"
                   disabled={previewLoading}
@@ -185,6 +203,12 @@ export default function StudioPage() {
               </div>
               {preview && (
                 <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-zinc-300">
+                  {preview.is_live && (
+                    <span className="flex items-center gap-1 rounded bg-red-500/20 px-2 py-0.5 font-bold uppercase text-red-400">
+                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-400" />
+                      LIVE
+                    </span>
+                  )}
                   <span className="font-semibold text-white">{preview.title}</span>
                   {preview.channel && (
                     <span className="rounded bg-zinc-800 px-2 py-0.5 text-zinc-300">

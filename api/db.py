@@ -76,10 +76,16 @@ AsyncSessionLocal = async_sessionmaker(
 
 async def init_db() -> None:
     """Create tables using the direct (unpooled) Neon connection when available."""
+    from sqlalchemy import text
+
     ddl_engine = _create_engine(use_unpooled=True)
     try:
         async with ddl_engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            if conn.dialect.name == "postgresql":
+                await conn.execute(
+                    text("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS lookback_minutes INTEGER")
+                )
     finally:
         await ddl_engine.dispose()
 

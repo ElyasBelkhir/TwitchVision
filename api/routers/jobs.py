@@ -40,6 +40,7 @@ class CreateJobRequest(BaseModel):
     scan_mode: ScanMode = ScanMode.PRESET_HYPE
     max_clips: int = Field(default=3, ge=1, le=10)
     enable_captions: bool = True
+    lookback_minutes: Optional[int] = Field(default=None, ge=5, le=180)
 
 
 class JobResponse(BaseModel):
@@ -79,10 +80,16 @@ async def create_job(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
+    est_duration = (
+        min(body.vod_duration_seconds, body.lookback_minutes * 60.0)
+        if body.lookback_minutes
+        else body.vod_duration_seconds
+    )
+
     try:
         validate_tier_limits(
             tier=user.tier,
-            duration_seconds=body.vod_duration_seconds,
+            duration_seconds=est_duration,
             max_clips=body.max_clips,
             ai_mode=body.ai_mode,
         )
@@ -91,13 +98,13 @@ async def create_job(
 
     cache_res = await db.execute(select(VodCache).where(VodCache.vod_id == vod_id))
     cached = cache_res.scalar_one_or_none()
-    has_cached_transcript = bool(cached and cached.transcript_r2_key)
+    has_cached_transcript = bool(cached and cached.transcript_r2_key and not body.lookback_minutes)
 
     est_credits = (
         0
         if is_admin_email(user.email)
         else estimate_job_credits(
-            duration_seconds=body.vod_duration_seconds,
+            duration_seconds=est_duration,
             scan_mode=body.scan_mode,
             ai_mode=body.ai_mode,
             max_clips=body.max_clips,
@@ -116,6 +123,7 @@ async def create_job(
         scan_mode=body.scan_mode.value,
         max_clips=body.max_clips,
         enable_captions=body.enable_captions,
+        lookback_minutes=body.lookback_minutes,
         status=JobStatus.QUEUED.value,
         stage="queued",
         progress_percent=0,

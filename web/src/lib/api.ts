@@ -25,6 +25,7 @@ export interface VodPreviewResponse {
   title: string;
   channel: string;
   duration_seconds: number;
+  is_live: boolean;
   has_cached_transcript: boolean;
   estimated_credits: number;
   hype_moments: HypeMoment[];
@@ -126,6 +127,7 @@ export async function previewVod(payload: {
   scan_mode: ScanMode;
   ai_mode: AIMode;
   max_clips: number;
+  lookback_minutes?: number | null;
 }) {
   return apiFetch<VodPreviewResponse>("/v1/vods/preview", {
     method: "POST",
@@ -142,6 +144,7 @@ export async function createJob(payload: {
   scan_mode: ScanMode;
   max_clips: number;
   enable_captions: boolean;
+  lookback_minutes?: number | null;
 }) {
   return apiFetch<JobResponse>("/v1/jobs", {
     method: "POST",
