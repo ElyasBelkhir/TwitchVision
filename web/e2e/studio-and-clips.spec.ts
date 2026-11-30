@@ -247,7 +247,7 @@ test("Studio: 1-click Top Channel triggers preview and clickable HypeTimeline", 
   await expect(page.getByText("tarik LIVE")).toBeVisible();
 
   // HypeTimeline spike bars render; clicking recipe chip populates custom prompt
-  await expect(page.getByText(/Chat Hype Timeline/i)).toBeVisible();
+  await expect(page.getByText(/Hype timeline/i)).toBeVisible();
   await expect(page.getByText("KEKW", { exact: true }).first()).toBeVisible();
   await page.getByRole("button", { name: "Drama & Friend Lore" }).click();
   await expect(page.getByText("Using custom prompt below")).toBeVisible();

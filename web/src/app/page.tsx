@@ -422,6 +422,9 @@ export default function StudioPage() {
               <HypeTimeline
                 durationSeconds={preview.duration_seconds}
                 moments={preview.hype_moments}
+                title={preview.title}
+                channel={preview.channel || "Twitch"}
+                isLive={preview.is_live}
               />
             )}
 

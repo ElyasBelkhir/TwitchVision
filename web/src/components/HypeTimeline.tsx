@@ -1,115 +1,306 @@
 "use client";
 
-import { useState } from "react";
-import { Flame } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Play } from "lucide-react";
 import { HypeMoment } from "@/lib/api";
 
 interface HypeTimelineProps {
   durationSeconds: number;
   moments: HypeMoment[];
+  title?: string;
+  channel?: string;
+  isLive?: boolean;
 }
 
-function fmtTime(sec: number): string {
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = Math.floor(sec % 60);
-  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-  return `${m}:${String(s).padStart(2, "0")}`;
+function fmtHMS(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  return `${h}:${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
 }
 
-export function HypeTimeline({ durationSeconds, moments }: HypeTimelineProps) {
-  const safeDur = Math.max(1, durationSeconds);
-  const [selectedIdx, setSelectedIdx] = useState<number>(0);
-  const active = moments[selectedIdx] ?? null;
+export function HypeTimeline({
+  durationSeconds,
+  moments,
+  title = "VOD Preview",
+  channel = "Twitch",
+  isLive = false,
+}: HypeTimelineProps) {
+  const rankedMoments = useMemo(
+    () =>
+      moments
+        .map((m, origIdx) => ({ m, origIdx }))
+        .sort((a, b) => (b.m.composite_score || 0) - (a.m.composite_score || 0))
+        .slice(0, 5),
+    [moments]
+  );
+
+  const [selectedIdx, setSelectedIdx] = useState<number>(() => rankedMoments[0]?.origIdx ?? 0);
+
+  const safeDur = Math.max(
+    durationSeconds || 1,
+    moments.reduce((acc, m) => Math.max(acc, m.end_time || m.peak_time + 15), 1)
+  );
+
+  const selected = moments[selectedIdx] || moments[0] || null;
+  const selectedRank =
+    rankedMoments.findIndex((r) => r.origIdx === selectedIdx) + 1 || 1;
+
+  // Build 76 evenly-spaced timeline buckets across safeDur
+  const buckets = useMemo(() => {
+    const count = 76;
+    const step = safeDur / count;
+    return Array.from({ length: count }, (_, i) => {
+      const tMid = (i + 0.5) * step;
+      let matchedIdx = -1;
+      let peakIntensity = 0;
+
+      for (let j = 0; j < moments.length; j++) {
+        const m = moments[j];
+        const padStart = Math.max(0, m.start_time - step * 2.2);
+        const padEnd = Math.min(safeDur, m.end_time + step * 2.2);
+        if (tMid >= padStart && tMid <= padEnd) {
+          const dist = Math.abs(tMid - m.peak_time) / Math.max(step * 2.8, (padEnd - padStart) / 2);
+          const shape = Math.max(0.45, 1 - dist * 0.55);
+          const scoreFactor = Math.min(1, Math.max(0.5, (m.composite_score || 0.7) * shape));
+          if (scoreFactor > peakIntensity) {
+            peakIntensity = scoreFactor;
+            matchedIdx = j;
+          }
+        }
+      }
+
+      // Deterministic subtle baseline texture outside detected clips
+      const baseWave = 0.14 + ((Math.sin(i * 1.7) + 1) * 0.09 + ((i * 7) % 5) * 0.03);
+      const chatH = matchedIdx >= 0 ? Math.max(0.42, peakIntensity) : baseWave;
+      const audioH =
+        matchedIdx >= 0
+          ? Math.max(0.5, peakIntensity * 0.96)
+          : 0.22 + ((Math.cos(i * 2.1) + 1) * 0.14);
+
+      return {
+        idx: i,
+        tMid,
+        matchedIdx,
+        chatPct: Math.round(chatH * 100),
+        audioPct: Math.round(audioH * 100),
+      };
+    });
+  }, [moments, safeDur]);
+
+  const rulerTicks = useMemo(() => {
+    const parts = 4;
+    return Array.from({ length: parts + 1 }, (_, i) => fmtHMS((safeDur / parts) * i));
+  }, [safeDur]);
+
+  if (moments.length === 0) {
+    return (
+      <div className="rounded-[18px] border border-border-subtle bg-surface p-6 text-sm text-text-muted">
+        No hype spikes detected in chat/heatmap. Try <strong className="text-text-primary">Custom Freeform Prompt</strong> to scan the full audio transcript.
+      </div>
+    );
+  }
 
   return (
-    <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Flame className="h-4 w-4 text-amber-400" />
-          <h3 className="text-sm font-semibold text-white">
-            Chat Hype Timeline ({moments.length} spikes detected)
-          </h3>
-        </div>
-        <span className="text-xs text-zinc-400">Duration: {fmtTime(safeDur)}</span>
-      </div>
+    <div className="space-y-5">
+      {/* Upper 2-Column Split: Preview Panel + Top Moments */}
+      <div className="grid gap-5 lg:grid-cols-[1fr_360px]">
+        {/* Left: VOD Preview Surface */}
+        <div className="relative flex min-h-[340px] flex-col justify-between overflow-hidden rounded-[18px] border border-border-subtle bg-surface p-5">
+          <div className="flex items-center justify-between gap-3">
+            {selected && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-hype px-3 py-1 font-mono text-xs font-semibold text-bg">
+                #{selectedRank} · {fmtHMS(selected.peak_time)}
+              </span>
+            )}
+            {isLive && (
+              <span className="rounded-full border border-red-500/40 bg-red-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold uppercase text-red-400">
+                LIVE
+              </span>
+            )}
+          </div>
 
-      {/* Clickable Visual Spike Bar */}
-      <div className="relative h-16 w-full overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
-        {moments.map((m, idx) => {
-          const leftPct = Math.min(98, Math.max(1, (m.peak_time / safeDur) * 100));
-          const heightPct = Math.min(100, Math.max(25, m.composite_score * 100));
-          const isSelected = idx === selectedIdx;
-          return (
-            <button
-              key={`${m.peak_time}-${idx}`}
-              type="button"
-              onClick={() => setSelectedIdx(idx)}
-              title={`${fmtTime(m.peak_time)} | z=${m.velocity_zscore.toFixed(1)} | ${m.top_emotes.join(", ")}`}
-              style={{ left: `${leftPct}%`, height: `${heightPct}%` }}
-              className={`absolute bottom-0 w-2 -translate-x-1/2 rounded-t transition ${
-                isSelected
-                  ? "bg-amber-400 ring-2 ring-amber-300/60"
-                  : "bg-gradient-to-t from-cyan-600 to-amber-400 opacity-75 hover:opacity-100"
-              }`}
-            />
-          );
-        })}
-      </div>
+          <div className="my-8 flex flex-col items-center justify-center text-center">
+            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-surface-selected text-text-primary">
+              <Play className="ml-0.5 h-5 w-5 fill-current" />
+            </div>
+            {selected && (
+              <div className="mt-4 space-y-1.5">
+                <div className="font-mono text-xs text-text-secondary">
+                  {fmtHMS(selected.start_time)} – {fmtHMS(selected.end_time)} ·{" "}
+                  <span className="text-hype">
+                    {selected.velocity_zscore > 0
+                      ? `${selected.velocity_zscore.toFixed(1)}z spike`
+                      : `${Math.round((selected.composite_score || 0.7) * 100)} heatmap`}
+                  </span>
+                </div>
+                {selected.top_emotes.length > 0 && (
+                  <div className="flex flex-wrap justify-center gap-1.5">
+                    {selected.top_emotes.slice(0, 4).map((em) => (
+                      <span
+                        key={em}
+                        className="rounded-full border border-hype/30 bg-hype-tint px-2 py-0.5 font-mono text-[11px] text-hype"
+                      >
+                        {em}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
-      {active && (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-3.5 py-2 text-xs">
-          <div>
-            <span className="font-semibold text-cyan-200">Selected Peak:</span>{" "}
-            <span className="font-mono font-bold text-white">{fmtTime(active.peak_time)}</span>
-            <span className="ml-2 text-zinc-300">
-              z={active.velocity_zscore.toFixed(1)} · {active.chat_velocity.toFixed(1)} msg/s
+          <div className="flex items-center justify-between gap-3 font-mono text-xs text-text-muted">
+            <span className="truncate">[VOD preview] · {title}</span>
+            <span className="shrink-0">
+              {channel} · {fmtHMS(safeDur)}
             </span>
           </div>
-          <div className="flex gap-1">
-            {active.top_emotes.slice(0, 4).map((e) => (
-              <span
-                key={e}
-                className="rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300"
-              >
-                {e}
-              </span>
-            ))}
+        </div>
+
+        {/* Right: Top Moments Ranked List */}
+        <div className="rounded-[18px] border border-border-subtle bg-surface p-5">
+          <div className="mb-3.5 flex items-baseline justify-between gap-2">
+            <h3 className="font-display text-base font-bold text-text-primary">
+              Top moments
+            </h3>
+            <span className="text-xs text-text-muted">ranked by hype score</span>
+          </div>
+
+          <div className="space-y-2.5">
+            {rankedMoments.map(({ m, origIdx }, rankIdx) => {
+              const isSelected = origIdx === selectedIdx;
+              const scorePct = Math.min(
+                99,
+                Math.max(40, Math.round((m.composite_score || 0.7) * 100))
+              );
+              const reasonText =
+                m.top_emotes.length > 0
+                  ? `${m.top_emotes.slice(0, 3).join(", ")} · ${m.chat_velocity.toFixed(1)} msg/s`
+                  : m.velocity_zscore > 0
+                    ? `Chat ${m.velocity_zscore.toFixed(1)}z · ${m.chat_velocity.toFixed(1)} msg/s`
+                    : "Most replayed peak";
+
+              return (
+                <button
+                  key={origIdx}
+                  type="button"
+                  onClick={() => setSelectedIdx(origIdx)}
+                  className={`flex w-full items-center gap-3 rounded-[12px] border p-3 text-left transition ${
+                    isSelected
+                      ? "border-hype bg-hype-tint"
+                      : "border-border-subtle bg-surface-sunken hover:border-border-strong"
+                  }`}
+                >
+                  <span className="w-7 shrink-0 font-display text-base font-bold text-hype">
+                    {String(rankIdx + 1).padStart(2, "0")}
+                  </span>
+
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-medium text-text-primary">
+                        {fmtHMS(m.start_time)} - {fmtHMS(m.end_time)}
+                      </span>
+                      <span className="font-mono text-xs font-medium text-text-primary">
+                        {scorePct}
+                      </span>
+                    </div>
+                    <div className="h-1 w-full overflow-hidden rounded-full bg-border-subtle">
+                      <div
+                        className="h-full rounded-full bg-hype"
+                        style={{ width: `${scorePct}%` }}
+                      />
+                    </div>
+                    <div className="truncate text-[11px] text-text-muted">{reasonText}</div>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
-      )}
+      </div>
 
-      {/* Top Peaks List */}
-      <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {moments.slice(0, 6).map((m, i) => (
-          <button
-            key={i}
-            type="button"
-            onClick={() => setSelectedIdx(i)}
-            className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs transition ${
-              i === selectedIdx
-                ? "border-cyan-500 bg-cyan-500/15"
-                : "border-zinc-800/80 bg-zinc-950/70 hover:border-zinc-700"
-            }`}
-          >
-            <div>
-              <span className="font-mono font-semibold text-cyan-300">
-                {fmtTime(m.peak_time)}
-              </span>
-              <span className="ml-2 text-zinc-400">z={m.velocity_zscore.toFixed(1)}</span>
-            </div>
-            <div className="flex gap-1">
-              {m.top_emotes.slice(0, 2).map((e) => (
-                <span
-                  key={e}
-                  className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium text-zinc-200"
-                >
-                  {e}
-                </span>
-              ))}
-            </div>
-          </button>
-        ))}
+      {/* Bottom: Dual-Track Hype Timeline */}
+      <div className="rounded-[18px] border border-border-subtle bg-surface p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h3 className="font-display text-lg font-bold text-text-primary">
+            Hype timeline
+          </h3>
+          <div className="flex flex-wrap items-center gap-4 text-xs text-text-secondary">
+            <span className="flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-[3px] bg-hype" />
+              Detected clip
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-[3px] bg-chat-bar" />
+              Chat velocity
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-[3px] bg-audio" />
+              Audio energy
+            </span>
+          </div>
+        </div>
+
+        {/* CHAT track (140px) */}
+        <div className="flex items-end gap-3">
+          <span className="w-11 shrink-0 pb-1 font-mono text-[11px] uppercase text-text-muted">
+            CHAT
+          </span>
+          <div className="flex h-[140px] flex-1 items-end gap-[2px]">
+            {buckets.map((b) => {
+              const inClip = b.matchedIdx >= 0;
+              const isSelectedClip = b.matchedIdx === selectedIdx;
+              return (
+                <button
+                  key={b.idx}
+                  type="button"
+                  onClick={() => {
+                    if (b.matchedIdx >= 0) setSelectedIdx(b.matchedIdx);
+                  }}
+                  title={`${fmtHMS(b.tMid)}`}
+                  className={`flex-1 rounded-t-[2px] transition ${
+                    inClip
+                      ? isSelectedClip
+                        ? "bg-hype opacity-100"
+                        : "bg-hype opacity-75 hover:opacity-100"
+                      : "bg-chat-bar opacity-70"
+                  }`}
+                  style={{ height: `${b.chatPct}%` }}
+                />
+              );
+            })}
+          </div>
+        </div>
+
+        {/* AUDIO track (44px) */}
+        <div className="mt-2.5 flex items-center gap-3">
+          <span className="w-11 shrink-0 font-mono text-[11px] uppercase text-text-muted">
+            AUDIO
+          </span>
+          <div className="flex h-[44px] flex-1 items-center gap-[2px]">
+            {buckets.map((b) => {
+              const inClip = b.matchedIdx >= 0;
+              return (
+                <div
+                  key={b.idx}
+                  className={`flex-1 rounded-full ${
+                    inClip ? "bg-audio" : "bg-audio-dim opacity-80"
+                  }`}
+                  style={{ height: `${b.audioPct}%` }}
+                />
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Timestamp Ruler */}
+        <div className="mt-3 flex justify-between pl-14 font-mono text-[11px] text-text-muted">
+          {rulerTicks.map((tick, idx) => (
+            <span key={idx}>{tick}</span>
+          ))}
+        </div>
       </div>
     </div>
   );
