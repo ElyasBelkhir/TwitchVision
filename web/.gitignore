@@ -5,3 +5,5 @@ out/
 npm-debug.log*
 .vercel
 .env*
+test-results/
+playwright-report/
