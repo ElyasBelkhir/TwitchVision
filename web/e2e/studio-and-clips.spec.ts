@@ -41,16 +41,22 @@ const MOCK_PREVIEW = {
   estimated_credits: 8,
   hype_moments: [
     {
-      timestamp: 420,
-      peak_score: 5.4,
-      message_count: 142,
+      start_time: 405,
+      end_time: 435,
+      peak_time: 420,
+      chat_velocity: 4.8,
+      velocity_zscore: 5.4,
       top_emotes: ["KEKW", "OMEGALUL"],
+      composite_score: 0.92,
     },
     {
-      timestamp: 1200,
-      peak_score: 4.1,
-      message_count: 98,
+      start_time: 1185,
+      end_time: 1215,
+      peak_time: 1200,
+      chat_velocity: 3.2,
+      velocity_zscore: 4.1,
       top_emotes: ["Pog", "LUL"],
+      composite_score: 0.78,
     },
   ],
 };
@@ -221,7 +227,7 @@ test("Studio: Generate Clips shows 5-stage stepper and resumes job across reload
 
   // 5-stage stepper visible
   await expect(page.getByText("1080p Render")).toBeVisible();
-  await expect(page.getByText("AI Judge")).toBeVisible();
+  await expect(page.getByText("AI Judge", { exact: true })).toBeVisible();
 
   const savedJobId = await page.evaluate(() => window.localStorage.getItem("tv_active_job_id"));
   expect(savedJobId).toBe("job_123");
@@ -259,7 +265,7 @@ test("Clips: Visual Trim Studio modal loads context, toggles safe zone, and queu
   await page.goto("/clips");
   await page.getByTitle("Open Visual Trim Studio").first().click();
 
-  await expect(page.getByText("Visual Trim Studio")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Visual Trim Studio" })).toBeVisible();
 
   // Toggle TikTok Safe Zone overlay
   await page.getByRole("button", { name: /Safe Zone/i }).click();
