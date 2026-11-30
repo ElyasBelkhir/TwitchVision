@@ -163,6 +163,37 @@ async def create_job(
     )
 
 
+@router.get("")
+async def list_jobs(
+    limit: int = 10,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return user's recent jobs."""
+    res = await db.execute(
+        select(Job)
+        .where(Job.user_id == user.id)
+        .order_by(Job.created_at.desc())
+        .limit(min(25, max(1, limit)))
+    )
+    jobs = res.scalars().all()
+    return [
+        {
+            "id": j.id,
+            "vod_id": j.vod_id,
+            "vod_url": j.vod_url,
+            "preset": j.preset,
+            "status": j.status,
+            "stage": j.stage,
+            "progress_percent": j.progress_percent,
+            "credits_reserved": j.credits_reserved,
+            "credits_charged": j.credits_charged,
+            "created_at": j.created_at.isoformat(),
+        }
+        for j in jobs
+    ]
+
+
 @router.get("/{job_id}", response_model=JobResponse)
 async def get_job(
     job_id: str,

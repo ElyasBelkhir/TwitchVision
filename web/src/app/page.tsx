@@ -3,8 +3,11 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
+  AlertCircle,
   CheckCircle2,
+  Clock,
   Coins,
+  ExternalLink,
   Loader2,
   Search,
   Sparkles,
@@ -16,17 +19,23 @@ import {
   createJob,
   fetchJob,
   fetchMe,
+  fetchRecentJobs,
+  fetchTopChannels,
   getStoredToken,
   JobResponse,
   previewVod,
   PromptPreset,
   ScanMode,
+  TopChannel,
   UserProfile,
   VodPreviewResponse,
 } from "@/lib/api";
 import { Navbar } from "@/components/Navbar";
 import { AuthGate } from "@/components/AuthGate";
 import { HypeTimeline } from "@/components/HypeTimeline";
+import { TopChannelsBar } from "@/components/TopChannelsBar";
+
+const ACTIVE_JOB_KEY = "tv_active_job_id";
 
 const PRESETS: { id: PromptPreset; label: string; desc: string }[] = [
   { id: "funniest", label: "Funniest Moments", desc: "Comedic timing, fails & laughs" },
@@ -35,9 +44,33 @@ const PRESETS: { id: PromptPreset; label: string; desc: string }[] = [
   { id: "stories_takes", label: "Stories & Hot Takes", desc: "Memorable quotes & rants" },
 ];
 
+const PIPELINE_STAGES = [
+  { id: "ingest", label: "Ingest" },
+  { id: "hype", label: "Hype Scan" },
+  { id: "transcribe", label: "Transcribe" },
+  { id: "verify", label: "AI Judge" },
+  { id: "render", label: "1080p Render" },
+];
+
+function getStageIndex(stage: string, status: string): number {
+  if (status === "completed") return PIPELINE_STAGES.length;
+  const s = (stage || "").toLowerCase();
+  if (s.includes("render") || s.includes("upload")) return 4;
+  if (s.includes("verif") || s.includes("rank") || s.includes("judge")) return 3;
+  if (s.includes("transcrib") || s.includes("whisper")) return 2;
+  if (s.includes("hype") || s.includes("chat")) return 1;
+  return 0;
+}
+
 export default function StudioPage() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+
+  const [channels, setChannels] = useState<TopChannel[]>([]);
+  const [channelsLoading, setChannelsLoading] = useState(true);
+  const [recentJobs, setRecentJobs] = useState<
+    (JobResponse & { preset: string; created_at: string })[]
+  >([]);
 
   const [vodUrl, setVodUrl] = useState("");
   const [preset, setPreset] = useState<PromptPreset>("funniest");
@@ -54,14 +87,45 @@ export default function StudioPage() {
   const [jobLoading, setJobLoading] = useState(false);
   const [error, setError] = useState("");
 
+  function loadDashboardData() {
+    setChannelsLoading(true);
+    fetchTopChannels()
+      .then(setChannels)
+      .catch(() => {})
+      .finally(() => setChannelsLoading(false));
+
+    fetchRecentJobs(5)
+      .then(setRecentJobs)
+      .catch(() => {});
+
+    const savedJobId =
+      typeof window !== "undefined" ? localStorage.getItem(ACTIVE_JOB_KEY) : null;
+    if (savedJobId) {
+      fetchJob(savedJobId)
+        .then((j) => {
+          setJob(j);
+          if (j.status === "completed" || j.status === "failed") {
+            localStorage.removeItem(ACTIVE_JOB_KEY);
+          }
+        })
+        .catch(() => {
+          localStorage.removeItem(ACTIVE_JOB_KEY);
+        });
+    }
+  }
+
   useEffect(() => {
     const token = getStoredToken();
     if (!token) {
       setAuthChecked(true);
+      setChannelsLoading(false);
       return;
     }
     fetchMe()
-      .then((u) => setUser(u))
+      .then((u) => {
+        setUser(u);
+        loadDashboardData();
+      })
       .catch(() => setUser(null))
       .finally(() => setAuthChecked(true));
   }, []);
@@ -74,7 +138,9 @@ export default function StudioPage() {
         const updated = await fetchJob(job.id);
         setJob(updated);
         if (updated.status === "completed" || updated.status === "failed") {
+          localStorage.removeItem(ACTIVE_JOB_KEY);
           fetchMe().then(setUser).catch(() => {});
+          fetchRecentJobs(5).then(setRecentJobs).catch(() => {});
         }
       } catch {
         // ignore transient poll error
@@ -83,23 +149,22 @@ export default function StudioPage() {
     return () => clearInterval(timer);
   }, [job]);
 
-  async function handlePreview(e: React.FormEvent) {
-    e.preventDefault();
-    if (!vodUrl.trim()) return;
+  async function runPreview(targetUrl: string, targetLookback: number | null) {
+    if (!targetUrl.trim()) return;
     setPreviewLoading(true);
     setError("");
     setJob(null);
     try {
       const effectiveScan: ScanMode = customPrompt.trim() ? "deep_freeform" : scanMode;
       const data = await previewVod({
-        vod_url: vodUrl.trim(),
+        vod_url: targetUrl.trim(),
         scan_mode: effectiveScan,
         ai_mode: aiMode,
         max_clips: maxClips,
-        lookback_minutes: lookbackMinutes,
+        lookback_minutes: targetLookback,
       });
       setPreview(data);
-      if (data.is_live && !lookbackMinutes) {
+      if (data.is_live && !targetLookback) {
         setLookbackMinutes(30);
       }
     } catch (err) {
@@ -107,6 +172,23 @@ export default function StudioPage() {
     } finally {
       setPreviewLoading(false);
     }
+  }
+
+  async function handlePreview(e: React.FormEvent) {
+    e.preventDefault();
+    await runPreview(vodUrl, lookbackMinutes);
+  }
+
+  function handleSelectChannel(ch: TopChannel) {
+    const targetUrl = ch.is_live
+      ? `https://www.twitch.tv/${ch.login}`
+      : ch.latest_vod_id
+        ? `https://www.twitch.tv/videos/${ch.latest_vod_id}`
+        : `https://www.twitch.tv/${ch.login}`;
+    const lb = ch.is_live ? 30 : null;
+    setVodUrl(targetUrl);
+    setLookbackMinutes(lb);
+    runPreview(targetUrl, lb);
   }
 
   async function handleGenerate() {
@@ -127,7 +209,9 @@ export default function StudioPage() {
         lookback_minutes: lookbackMinutes,
       });
       setJob(created);
+      localStorage.setItem(ACTIVE_JOB_KEY, created.id);
       fetchMe().then(setUser).catch(() => {});
+      fetchRecentJobs(5).then(setRecentJobs).catch(() => {});
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to start job");
     } finally {
@@ -140,6 +224,8 @@ export default function StudioPage() {
     : (customPrompt.trim() || scanMode === "deep_freeform" ? 2 : 1) * 2 +
       (aiMode === "pro" ? 2 : 0) +
       maxClips * 2;
+
+  const activeStageIdx = job ? getStageIndex(job.stage, job.status) : 0;
 
   return (
     <div className="min-h-screen bg-zinc-950">
@@ -156,9 +242,21 @@ export default function StudioPage() {
         </div>
 
         {!authChecked ? null : !user ? (
-          <AuthGate onSuccess={(u) => setUser(u)} />
+          <AuthGate
+            onSuccess={(u) => {
+              setUser(u);
+              loadDashboardData();
+            }}
+          />
         ) : (
           <div className="space-y-6">
+            {/* Top Twitch Channels 1-Click Picker */}
+            <TopChannelsBar
+              channels={channels}
+              loading={channelsLoading}
+              onSelect={handleSelectChannel}
+            />
+
             {/* Step 1: VOD URL + Free Scan */}
             <form
               onSubmit={handlePreview}
@@ -344,13 +442,15 @@ export default function StudioPage() {
               </div>
             </div>
 
-            {/* Active Job Progress Card */}
+            {/* Active Job Progress Card with 5-Stage Stepper */}
             {job && (
               <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     {job.status === "completed" ? (
                       <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                    ) : job.status === "failed" ? (
+                      <AlertCircle className="h-5 w-5 text-red-400" />
                     ) : (
                       <Loader2 className="h-5 w-5 animate-spin text-violet-400" />
                     )}
@@ -359,16 +459,47 @@ export default function StudioPage() {
                     </span>
                   </div>
                   <span className="text-xs text-zinc-400">
-                    Reserved: {job.credits_reserved} credits
+                    Reserved: {job.credits_reserved} credits ({job.progress_percent}%)
                   </span>
                 </div>
 
-                <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
-                  <div
-                    className="h-full bg-violet-500 transition-all"
-                    style={{ width: `${job.progress_percent}%` }}
-                  />
+                {/* 5-Stage Stepper */}
+                <div className="mt-4 grid grid-cols-5 gap-2">
+                  {PIPELINE_STAGES.map((st, idx) => {
+                    const isDone = activeStageIdx > idx || job.status === "completed";
+                    const isActive = activeStageIdx === idx && job.status !== "completed" && job.status !== "failed";
+                    return (
+                      <div key={st.id} className="space-y-1.5">
+                        <div
+                          className={`h-1.5 w-full rounded-full transition-all ${
+                            isDone
+                              ? "bg-emerald-500"
+                              : isActive
+                                ? "animate-pulse bg-violet-500"
+                                : "bg-zinc-800"
+                          }`}
+                        />
+                        <div
+                          className={`text-[11px] font-medium ${
+                            isDone
+                              ? "text-emerald-400"
+                              : isActive
+                                ? "text-violet-300"
+                                : "text-zinc-500"
+                          }`}
+                        >
+                          {st.label}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
+
+                {job.status === "failed" && job.error_message && (
+                  <div className="mt-3 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                    {job.error_message}
+                  </div>
+                )}
 
                 {job.status === "completed" && (
                   <div className="mt-4 flex justify-end">
@@ -381,6 +512,63 @@ export default function StudioPage() {
                     </Link>
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* Recent Jobs Strip */}
+            {recentJobs.length > 0 && (
+              <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
+                <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  <Clock className="h-3.5 w-3.5 text-violet-400" />
+                  <span>Recent Jobs</span>
+                </div>
+                <div className="divide-y divide-zinc-800/70">
+                  {recentJobs.map((rj) => (
+                    <div
+                      key={rj.id}
+                      className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className={`rounded px-2 py-0.5 font-semibold capitalize ${
+                            rj.status === "completed"
+                              ? "bg-emerald-500/15 text-emerald-300"
+                              : rj.status === "failed"
+                                ? "bg-red-500/15 text-red-300"
+                                : "bg-violet-500/15 text-violet-300"
+                          }`}
+                        >
+                          {rj.status}
+                        </span>
+                        <span className="font-medium text-zinc-200">{rj.preset}</span>
+                        <span className="text-zinc-500">{rj.stage}</span>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="text-zinc-400">{rj.progress_percent}%</span>
+                        {rj.status === "completed" ? (
+                          <Link
+                            href={`/clips?job_id=${rj.id}`}
+                            className="flex items-center gap-1 font-semibold text-violet-400 hover:text-violet-300"
+                          >
+                            <span>View Clips</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </Link>
+                        ) : rj.status !== "failed" ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setJob(rj);
+                              localStorage.setItem(ACTIVE_JOB_KEY, rj.id);
+                            }}
+                            className="font-semibold text-violet-400 hover:text-violet-300"
+                          >
+                            Track Progress
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>

@@ -1,32 +1,43 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Download, Scissors, Send, ThumbsDown, ThumbsUp } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  CaptionStyle,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Download,
+  Scissors,
+  Send,
+  SlidersHorizontal,
+  ThumbsDown,
+  ThumbsUp,
+} from "lucide-react";
+import {
   ClipItem,
   fetchClips,
   fetchMe,
   getStoredToken,
-  rerenderClip,
   sendClipFeedback,
   sendClipToDiscord,
   UserProfile,
 } from "@/lib/api";
 import { Navbar } from "@/components/Navbar";
 import { AuthGate } from "@/components/AuthGate";
+import { TrimStudioModal } from "@/components/TrimStudioModal";
+
+type SortOption = "score" | "newest" | "duration";
 
 export default function ClipsPage() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [clips, setClips] = useState<ClipItem[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [trimStart, setTrimStart] = useState(0);
-  const [trimEnd, setTrimEnd] = useState(30);
-  const [hookCaption, setHookCaption] = useState("");
-  const [captionStyle, setCaptionStyle] = useState<CaptionStyle>("bold_yellow");
-  const [showHookBanner, setShowHookBanner] = useState(false);
+  const [vodFilter, setVodFilter] = useState<string>("all");
+  const [sortBy, setSortBy] = useState<SortOption>("score");
+  const [editingClip, setEditingClip] = useState<ClipItem | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [expandedTranscriptId, setExpandedTranscriptId] = useState<string | null>(null);
 
   const [discordClipId, setDiscordClipId] = useState<string | null>(null);
   const [discordUrl, setDiscordUrl] = useState("");
@@ -47,6 +58,24 @@ export default function ClipsPage() {
       .finally(() => setLoading(false));
   }, []);
 
+  const vodOptions = useMemo(() => {
+    const unique = new Set<string>();
+    for (const c of clips) {
+      if (c.vod_id) unique.add(c.vod_id);
+    }
+    return Array.from(unique);
+  }, [clips]);
+
+  const filteredClips = useMemo(() => {
+    const base =
+      vodFilter === "all" ? clips : clips.filter((c) => c.vod_id === vodFilter);
+    if (sortBy === "newest") return base;
+    return [...base].sort((a, b) => {
+      if (sortBy === "score") return b.overall_score - a.overall_score;
+      return b.duration_seconds - a.duration_seconds;
+    });
+  }, [clips, vodFilter, sortBy]);
+
   async function handleFeedback(clipId: string, rating: 1 | -1) {
     try {
       await sendClipFeedback(clipId, rating);
@@ -58,32 +87,11 @@ export default function ClipsPage() {
     }
   }
 
-  function openEditor(clip: ClipItem) {
-    setEditingId(editingId === clip.id ? null : clip.id);
-    setTrimStart(Math.round(clip.start_time * 10) / 10);
-    setTrimEnd(Math.round(clip.end_time * 10) / 10);
-    setHookCaption(clip.hook_caption || "");
-    setCaptionStyle(clip.caption_style || "bold_yellow");
-    setShowHookBanner(false);
-    setStatusMsg("");
-  }
-
-  async function handleRerender(clipId: string) {
-    setStatusMsg("");
-    try {
-      await rerenderClip(clipId, {
-        start_time: trimStart,
-        end_time: trimEnd,
-        hook_caption: hookCaption,
-        caption_style: captionStyle,
-        show_hook_banner: showHookBanner,
-      });
-      setStatusMsg("Re-render queued on Modal! Refresh in ~20s to view updated clip.");
-      setEditingId(null);
-      fetchMe().then(setUser).catch(() => {});
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : "Re-render failed");
-    }
+  function handleCopyCaption(clip: ClipItem) {
+    const text = clip.hook_caption || `Clip #${clip.rank}`;
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedId(clip.id);
+    setTimeout(() => setCopiedId((prev) => (prev === clip.id ? null : prev)), 2000);
   }
 
   async function handleDiscordSend(clipId: string) {
@@ -107,7 +115,7 @@ export default function ClipsPage() {
           <div>
             <h1 className="text-2xl font-bold text-white">Your Generated Clips</h1>
             <p className="mt-1 text-sm text-zinc-400">
-              Vertical 1080x1920 renders with AI scorecards, trim & caption editor, and Discord export.
+              Vertical 1080x1920 renders with AI scorecards, visual trim studio, and Discord export.
             </p>
           </div>
           {statusMsg && (
@@ -131,174 +139,208 @@ export default function ClipsPage() {
             No clips generated yet. Head to the Studio to clip your first VOD or live stream!
           </div>
         ) : (
-          <div className="mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-            {clips.map((clip) => (
-              <div
-                key={clip.id}
-                className="flex flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70"
-              >
-                <div className="aspect-[9/16] w-full bg-black">
-                  <video
-                    src={clip.video_url}
-                    poster={clip.thumbnail_url || undefined}
-                    controls
-                    className="h-full w-full object-contain"
-                  />
-                </div>
-
-                <div className="flex flex-1 flex-col justify-between p-4">
-                  <div>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="rounded bg-violet-500/20 px-2 py-0.5 font-semibold text-violet-300">
-                        Score {clip.overall_score.toFixed(1)}/10
-                      </span>
-                      <span className="text-zinc-400">
-                        Conf {clip.confidence.toFixed(0)}% · {clip.duration_seconds.toFixed(0)}s
-                      </span>
-                    </div>
-
-                    <h3 className="mt-2 font-semibold text-white">
-                      {clip.hook_caption || `Clip #${clip.rank}`}
-                    </h3>
-                    {clip.proof_of_humor && (
-                      <p className="mt-1 text-xs text-zinc-400">{clip.proof_of_humor}</p>
-                    )}
-                  </div>
-
-                  {editingId === clip.id && (
-                    <div className="mt-3 space-y-2 rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-xs">
-                      <div className="grid grid-cols-2 gap-2">
-                        <label className="text-zinc-400">
-                          Start (s)
-                          <input
-                            type="number"
-                            step="0.5"
-                            value={trimStart}
-                            onChange={(e) => setTrimStart(Number(e.target.value))}
-                            className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-white"
-                          />
-                        </label>
-                        <label className="text-zinc-400">
-                          End (s)
-                          <input
-                            type="number"
-                            step="0.5"
-                            value={trimEnd}
-                            onChange={(e) => setTrimEnd(Number(e.target.value))}
-                            className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-white"
-                          />
-                        </label>
-                      </div>
-                      <input
-                        type="text"
-                        placeholder="Hook caption"
-                        value={hookCaption}
-                        onChange={(e) => setHookCaption(e.target.value)}
-                        className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-white"
-                      />
-                      <div className="flex items-center justify-between gap-2">
-                        <select
-                          value={captionStyle}
-                          onChange={(e) => setCaptionStyle(e.target.value as CaptionStyle)}
-                          className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-white"
-                        >
-                          <option value="bold_yellow">Bold Yellow Pop</option>
-                          <option value="clean_white">Clean White</option>
-                          <option value="none">No Captions</option>
-                        </select>
-                        <label className="flex items-center gap-1 text-zinc-300">
-                          <input
-                            type="checkbox"
-                            checked={showHookBanner}
-                            onChange={(e) => setShowHookBanner(e.target.checked)}
-                          />
-                          3s Banner
-                        </label>
-                      </div>
-                      <button
-                        onClick={() => handleRerender(clip.id)}
-                        className="w-full rounded-lg bg-violet-600 py-1.5 font-semibold text-white hover:bg-violet-500"
-                      >
-                        Re-Render (1 credit)
-                      </button>
-                    </div>
-                  )}
-
-                  {discordClipId === clip.id && (
-                    <div className="mt-3 flex gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 p-2 text-xs">
-                      <input
-                        type="url"
-                        placeholder="https://discord.com/api/webhooks/..."
-                        value={discordUrl}
-                        onChange={(e) => setDiscordUrl(e.target.value)}
-                        className="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-white"
-                      />
-                      <button
-                        onClick={() => handleDiscordSend(clip.id)}
-                        className="rounded-lg bg-indigo-600 px-2.5 py-1 font-semibold text-white hover:bg-indigo-500"
-                      >
-                        Send
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="mt-4 flex items-center justify-between border-t border-zinc-800 pt-3">
-                    <div className="flex gap-1">
-                      <button
-                        onClick={() => handleFeedback(clip.id, 1)}
-                        className={`rounded-lg p-1.5 transition ${
-                          clip.user_feedback === 1
-                            ? "bg-emerald-500/20 text-emerald-400"
-                            : "text-zinc-400 hover:bg-zinc-800"
-                        }`}
-                        title="Good clip"
-                      >
-                        <ThumbsUp className="h-4 w-4" />
-                      </button>
-                      <button
-                        onClick={() => handleFeedback(clip.id, -1)}
-                        className={`rounded-lg p-1.5 transition ${
-                          clip.user_feedback === -1
-                            ? "bg-red-500/20 text-red-400"
-                            : "text-zinc-400 hover:bg-zinc-800"
-                        }`}
-                        title="Bad clip"
-                      >
-                        <ThumbsDown className="h-4 w-4" />
-                      </button>
-                      <button
-                        onClick={() => openEditor(clip)}
-                        className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
-                        title="Trim & Caption Style"
-                      >
-                        <Scissors className="h-4 w-4" />
-                      </button>
-                      <button
-                        onClick={() =>
-                          setDiscordClipId(discordClipId === clip.id ? null : clip.id)
-                        }
-                        className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
-                        title="Send to Discord"
-                      >
-                        <Send className="h-4 w-4" />
-                      </button>
-                    </div>
-
-                    <a
-                      href={clip.video_url}
-                      download
-                      className="flex items-center gap-1.5 rounded-lg bg-zinc-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-zinc-700"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      <span>MP4</span>
-                    </a>
-                  </div>
-                </div>
+          <>
+            {/* Filter & Sort Bar */}
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/60 px-4 py-3 text-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="flex items-center gap-1.5 font-semibold text-zinc-300">
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-violet-400" />
+                  Filter & Sort
+                </span>
+                <select
+                  value={vodFilter}
+                  onChange={(e) => setVodFilter(e.target.value)}
+                  className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-200"
+                >
+                  <option value="all">All VODs ({clips.length})</option>
+                  {vodOptions.map((vod) => (
+                    <option key={vod} value={vod}>
+                      VOD: {vod}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as SortOption)}
+                  className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-200"
+                >
+                  <option value="score">Sort: Highest Score</option>
+                  <option value="newest">Sort: Newest First</option>
+                  <option value="duration">Sort: Longest Duration</option>
+                </select>
               </div>
-            ))}
-          </div>
+              <span className="text-zinc-400">
+                Showing <strong className="text-white">{filteredClips.length}</strong> of{" "}
+                {clips.length} clips
+              </span>
+            </div>
+
+            <div className="mt-6 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredClips.map((clip) => {
+                const isExpanded = expandedTranscriptId === clip.id;
+                return (
+                  <div
+                    key={clip.id}
+                    className="flex flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70"
+                  >
+                    <div className="aspect-[9/16] w-full bg-black">
+                      <video
+                        src={clip.video_url}
+                        poster={clip.thumbnail_url || undefined}
+                        controls
+                        className="h-full w-full object-contain"
+                      />
+                    </div>
+
+                    <div className="flex flex-1 flex-col justify-between p-4">
+                      <div>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="rounded bg-violet-500/20 px-2 py-0.5 font-semibold text-violet-300">
+                            Score {clip.overall_score.toFixed(1)}/10
+                          </span>
+                          <span className="text-zinc-400">
+                            Conf {clip.confidence.toFixed(0)}% · {clip.duration_seconds.toFixed(0)}s
+                          </span>
+                        </div>
+
+                        <div className="mt-2 flex items-start justify-between gap-2">
+                          <h3 className="font-semibold text-white">
+                            {clip.hook_caption || `Clip #${clip.rank}`}
+                          </h3>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyCaption(clip)}
+                            className="shrink-0 rounded-md p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                            title="Copy hook caption"
+                          >
+                            {copiedId === clip.id ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-400" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+
+                        {clip.proof_of_humor && (
+                          <p className="mt-1 text-xs text-zinc-400">{clip.proof_of_humor}</p>
+                        )}
+
+                        {clip.transcription && (
+                          <div className="mt-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedTranscriptId(isExpanded ? null : clip.id)
+                              }
+                              className="flex items-center gap-1 text-[11px] font-medium text-violet-400 hover:text-violet-300"
+                            >
+                              {isExpanded ? (
+                                <ChevronUp className="h-3 w-3" />
+                              ) : (
+                                <ChevronDown className="h-3 w-3" />
+                              )}
+                              <span>{isExpanded ? "Hide Transcript" : "Show Transcript"}</span>
+                            </button>
+                            {isExpanded && (
+                              <p className="mt-1.5 rounded-lg border border-zinc-800 bg-zinc-950 p-2 text-[11px] leading-relaxed text-zinc-300">
+                                {clip.transcription}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {discordClipId === clip.id && (
+                        <div className="mt-3 flex gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 p-2 text-xs">
+                          <input
+                            type="url"
+                            placeholder="https://discord.com/api/webhooks/..."
+                            value={discordUrl}
+                            onChange={(e) => setDiscordUrl(e.target.value)}
+                            className="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-white"
+                          />
+                          <button
+                            onClick={() => handleDiscordSend(clip.id)}
+                            className="rounded-lg bg-indigo-600 px-2.5 py-1 font-semibold text-white hover:bg-indigo-500"
+                          >
+                            Send
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="mt-4 flex items-center justify-between border-t border-zinc-800 pt-3">
+                        <div className="flex gap-1">
+                          <button
+                            onClick={() => handleFeedback(clip.id, 1)}
+                            className={`rounded-lg p-1.5 transition ${
+                              clip.user_feedback === 1
+                                ? "bg-emerald-500/20 text-emerald-400"
+                                : "text-zinc-400 hover:bg-zinc-800"
+                            }`}
+                            title="Good clip"
+                          >
+                            <ThumbsUp className="h-4 w-4" />
+                          </button>
+                          <button
+                            onClick={() => handleFeedback(clip.id, -1)}
+                            className={`rounded-lg p-1.5 transition ${
+                              clip.user_feedback === -1
+                                ? "bg-red-500/20 text-red-400"
+                                : "text-zinc-400 hover:bg-zinc-800"
+                            }`}
+                            title="Bad clip"
+                          >
+                            <ThumbsDown className="h-4 w-4" />
+                          </button>
+                          <button
+                            onClick={() => {
+                              setStatusMsg("");
+                              setEditingClip(clip);
+                            }}
+                            className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                            title="Open Visual Trim Studio"
+                          >
+                            <Scissors className="h-4 w-4" />
+                          </button>
+                          <button
+                            onClick={() =>
+                              setDiscordClipId(discordClipId === clip.id ? null : clip.id)
+                            }
+                            className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                            title="Send to Discord"
+                          >
+                            <Send className="h-4 w-4" />
+                          </button>
+                        </div>
+
+                        <a
+                          href={clip.video_url}
+                          download
+                          className="flex items-center gap-1.5 rounded-lg bg-zinc-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-zinc-700"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>MP4</span>
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
         )}
       </main>
+
+      {editingClip && (
+        <TrimStudioModal
+          clip={editingClip}
+          onClose={() => setEditingClip(null)}
+          onQueued={() => {
+            setStatusMsg("Re-render queued on Modal! Refresh in ~20s to view updated clip.");
+            fetchMe().then(setUser).catch(() => {});
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -2,9 +2,11 @@
 VOD Preview & Credit Estimator Router (0-credit free chat hype scan).
 """
 import tempfile
+import time
 from pathlib import Path
 from typing import List
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -16,6 +18,7 @@ from api.routers.auth import get_current_user
 from api.services.credits import estimate_job_credits
 from core.hype import analyze_chat_hype, detect_youtube_heatmap_moments
 from core.ingest import (
+    TWITCH_PUBLIC_CLIENT_ID,
     VodAccessError,
     download_chat_only,
     extract_vod_id,
@@ -26,6 +29,83 @@ from core.ingest import (
 from core.models import AIMode, HypeMoment, ScanMode
 
 router = APIRouter(prefix="/v1/vods", tags=["vods"])
+
+FEATURED_CHANNELS = [
+    "tarik",
+    "jasontheween",
+    "stableronaldo",
+    "caedrel",
+    "xqc",
+    "kaicenat",
+    "caseoh_",
+    "summit1g",
+]
+_CHANNELS_CACHE: dict = {"ts": 0.0, "data": []}
+
+
+@router.get("/channels")
+async def list_top_channels():
+    """Return featured Twitch channels with live status & latest archive VOD (cached 60s)."""
+    now = time.time()
+    if _CHANNELS_CACHE["data"] and now - _CHANNELS_CACHE["ts"] < 60.0:
+        return _CHANNELS_CACHE["data"]
+
+    query = """
+    query($login: String!) {
+      user(login: $login) {
+        login
+        displayName
+        profileImageURL(width: 70)
+        stream { id viewersCount title }
+        videos(first: 1, type: ARCHIVE) {
+          edges { node { id title lengthSeconds } }
+        }
+      }
+    }
+    """
+    payload = [
+        {"query": query, "variables": {"login": ch}} for ch in FEATURED_CHANNELS
+    ]
+    results = []
+    try:
+        async with httpx.AsyncClient(
+            timeout=8.0, headers={"Client-ID": TWITCH_PUBLIC_CLIENT_ID}
+        ) as client:
+            resp = await client.post("https://gql.twitch.tv/gql", json=payload)
+            if resp.status_code == 200:
+                for item in resp.json():
+                    user = ((item.get("data") or {}).get("user")) or None
+                    if not user:
+                        continue
+                    stream = user.get("stream")
+                    edges = ((user.get("videos") or {}).get("edges")) or []
+                    vod = edges[0]["node"] if edges else None
+                    if not stream and not vod:
+                        continue
+                    results.append(
+                        {
+                            "login": user["login"],
+                            "display_name": user.get("displayName") or user["login"],
+                            "avatar_url": user.get("profileImageURL") or "",
+                            "is_live": bool(stream),
+                            "viewer_count": (stream or {}).get("viewersCount") or 0,
+                            "latest_vod_id": str(vod["id"]) if vod else None,
+                            "latest_vod_title": (
+                                (stream or {}).get("title")
+                                or (vod or {}).get("title")
+                                or ""
+                            ),
+                            "latest_vod_duration": float((vod or {}).get("lengthSeconds") or 0),
+                        }
+                    )
+    except Exception:
+        pass
+
+    results.sort(key=lambda c: (1 if c["is_live"] else 0, c["viewer_count"]), reverse=True)
+    if results:
+        _CHANNELS_CACHE["ts"] = now
+        _CHANNELS_CACHE["data"] = results
+    return results
 
 
 class PreviewRequest(BaseModel):

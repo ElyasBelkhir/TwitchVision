@@ -65,6 +65,23 @@ export interface ClipItem {
   user_feedback?: number | null;
 }
 
+export interface TopChannel {
+  login: string;
+  display_name: string;
+  avatar_url: string;
+  is_live: boolean;
+  viewer_count: number;
+  latest_vod_id?: string | null;
+  latest_vod_title: string;
+  latest_vod_duration: number;
+}
+
+export interface ClipContextResponse {
+  context_url: string;
+  context_start: number;
+  context_end: number;
+}
+
 export interface WatchItem {
   id: string;
   channel_login: string;
@@ -237,4 +254,20 @@ export async function addWatchChannel(payload: {
 
 export async function removeWatchChannel(watchId: string) {
   return apiFetch<{ deleted: string }>(`/v1/watchlist/${watchId}`, { method: "DELETE" });
+}
+
+export async function fetchTopChannels() {
+  return apiFetch<TopChannel[]>("/v1/vods/channels");
+}
+
+export async function fetchRecentJobs(limit = 6) {
+  return apiFetch<(JobResponse & { preset: string; created_at: string })[]>(
+    `/v1/jobs?limit=${limit}`
+  );
+}
+
+export async function fetchClipContext(clipId: string) {
+  return apiFetch<ClipContextResponse>(`/v1/clips/${clipId}/context`, {
+    method: "POST",
+  });
 }

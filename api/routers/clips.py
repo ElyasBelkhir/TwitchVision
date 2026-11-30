@@ -13,12 +13,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db import get_db
-from api.models_db import Clip, User
+from api.models_db import Clip, Job, User
 from api.routers.auth import get_current_user
 from api.services.credits import InsufficientCreditsError, reserve_credits
 from api.services.notifications import send_discord_clip_webhook
 from api.services.storage import R2Storage
 from core.config import is_admin_email
+from core.ingest import extract_hls_segment, fetch_vod_metadata
 from core.models import CaptionStyle
 
 router = APIRouter(prefix="/v1/clips", tags=["clips"])
@@ -191,3 +192,63 @@ async def push_clip_to_discord(
     if not ok:
         raise HTTPException(status_code=502, detail="Discord webhook delivery failed")
     return {"status": "sent", "clip_id": clip.id}
+
+
+@router.post("/{clip_id}/context")
+async def get_clip_context_preview(
+    clip_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Generate or return a cached 360p +/-15s context preview MP4 so users can watch
+    surrounding footage before trimming.
+    """
+    import tempfile
+    from pathlib import Path
+
+    res = await db.execute(select(Clip).where(Clip.id == clip_id, Clip.user_id == user.id))
+    clip = res.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    job_res = await db.execute(select(Job).where(Job.id == clip.job_id))
+    job = job_res.scalar_one_or_none()
+    if not job:
+        raise HTTPException(status_code=404, detail="Parent job not found")
+
+    ctx_start = max(0.0, clip.start_time - 15.0)
+    ctx_end = clip.end_time + 15.0
+    ctx_dur = max(10.0, min(90.0, ctx_end - ctx_start))
+    ctx_key = f"clips/{user.id}/{job.id}/ctx_{clip.id}.mp4"
+    storage = R2Storage()
+
+    # Check if already cached in R2
+    if storage.enabled and storage._client:
+        try:
+            storage._client.head_object(Bucket=storage.bucket, Key=ctx_key)
+            return {
+                "context_url": storage.presigned_url(ctx_key),
+                "context_start": ctx_start,
+                "context_end": ctx_start + ctx_dur,
+            }
+        except Exception:
+            pass
+
+    try:
+        meta = fetch_vod_metadata(job.vod_url)
+        low_url = meta.hls_low_url or meta.hls_high_url
+        if not low_url:
+            raise RuntimeError("No stream URL available")
+        with tempfile.TemporaryDirectory(prefix="tv_ctx_") as tmp:
+            out_path = Path(tmp) / f"ctx_{clip.id}.mp4"
+            extract_hls_segment(low_url, out_path, ctx_start, ctx_dur, reencode_low_res=True)
+            storage.upload_file(out_path, ctx_key, content_type="video/mp4")
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Failed to load context footage: {e}") from e
+
+    return {
+        "context_url": storage.presigned_url(ctx_key),
+        "context_start": ctx_start,
+        "context_end": ctx_start + ctx_dur,
+    }
