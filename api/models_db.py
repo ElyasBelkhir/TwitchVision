@@ -122,6 +122,7 @@ class Job(Base):
     max_clips: Mapped[int] = mapped_column(Integer, default=3)
     enable_captions: Mapped[bool] = mapped_column(Boolean, default=True)
     lookback_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    target_duration_range: Mapped[str] = mapped_column(String(16), default="30-60")
     status: Mapped[str] = mapped_column(String(32), default=JobStatus.QUEUED.value, index=True)
     stage: Mapped[str] = mapped_column(String(64), default="queued")
     progress_percent: Mapped[int] = mapped_column(Integer, default=0)

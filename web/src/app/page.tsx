@@ -4,18 +4,23 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
+  Bookmark,
   CheckCircle2,
   Clock,
   Coins,
   ExternalLink,
   Loader2,
+  Plus,
   Search,
   Sparkles,
   Wand2,
+  X,
   Zap,
 } from "lucide-react";
 import {
   AIMode,
+  ChannelCategory,
+  ClipLengthRange,
   createJob,
   fetchJob,
   fetchMe,
@@ -36,6 +41,29 @@ import { HypeTimeline } from "@/components/HypeTimeline";
 import { TopChannelsBar } from "@/components/TopChannelsBar";
 
 const ACTIVE_JOB_KEY = "tv_active_job_id";
+const RECIPES_KEY = "tv_saved_recipes";
+
+interface ClipRecipe {
+  id: string;
+  label: string;
+  prompt: string;
+  length: ClipLengthRange;
+}
+
+const DEFAULT_RECIPES: ClipRecipe[] = [
+  {
+    id: "drama_lore",
+    label: "Drama & Friend Lore",
+    prompt: "Drama, arguments, blackball list mentions, or roasting friends",
+    length: "30-60",
+  },
+  {
+    id: "clutches_rage",
+    label: "1vX Clutches & Rage",
+    prompt: "Insane gameplay clutches, instant karma fails, or loud desk slams",
+    length: "15-30",
+  },
+];
 
 const PRESETS: { id: PromptPreset; label: string; desc: string }[] = [
   { id: "funniest", label: "Funniest Moments", desc: "Comedic timing, fails & laughs" },
@@ -68,6 +96,8 @@ export default function StudioPage() {
 
   const [channels, setChannels] = useState<TopChannel[]>([]);
   const [channelsLoading, setChannelsLoading] = useState(true);
+  const [activeCategory, setActiveCategory] = useState<ChannelCategory>("all");
+  const [recipes, setRecipes] = useState<ClipRecipe[]>(DEFAULT_RECIPES);
   const [recentJobs, setRecentJobs] = useState<
     (JobResponse & { preset: string; created_at: string })[]
   >([]);
@@ -78,6 +108,7 @@ export default function StudioPage() {
   const [aiMode, setAiMode] = useState<AIMode>("standard");
   const [scanMode, setScanMode] = useState<ScanMode>("preset_hype");
   const [maxClips, setMaxClips] = useState(3);
+  const [targetDurationRange, setTargetDurationRange] = useState<ClipLengthRange>("30-60");
   const [enableCaptions, setEnableCaptions] = useState(true);
   const [lookbackMinutes, setLookbackMinutes] = useState<number | null>(null);
 
@@ -93,6 +124,16 @@ export default function StudioPage() {
       .then(setChannels)
       .catch(() => {})
       .finally(() => setChannelsLoading(false));
+
+    try {
+      const rawRecipes = localStorage.getItem(RECIPES_KEY);
+      if (rawRecipes) {
+        const parsed = JSON.parse(rawRecipes);
+        if (Array.isArray(parsed) && parsed.length > 0) setRecipes(parsed);
+      }
+    } catch {
+      // ignore
+    }
 
     fetchRecentJobs(5)
       .then(setRecentJobs)
@@ -191,6 +232,57 @@ export default function StudioPage() {
     runPreview(targetUrl, lb);
   }
 
+  function handleSelectVodUrl(url: string, isLive = false) {
+    const lb = isLive ? 30 : null;
+    setVodUrl(url);
+    setLookbackMinutes(lb);
+    runPreview(url, lb);
+  }
+
+  function handleCategoryChange(cat: ChannelCategory) {
+    setActiveCategory(cat);
+    if (cat === "gaming") {
+      setPreset("hype_plays");
+      setTargetDurationRange("15-30");
+    } else if (cat === "irl") {
+      setPreset("stories_takes");
+      setTargetDurationRange("30-60");
+    } else if (cat === "podcast") {
+      setPreset("stories_takes");
+      setTargetDurationRange("60-90");
+    }
+  }
+
+  function handleSaveRecipe() {
+    const trimmed = customPrompt.trim();
+    if (!trimmed) return;
+    const next: ClipRecipe[] = [
+      {
+        id: `rec_${Date.now()}`,
+        label: trimmed.slice(0, 26) + (trimmed.length > 26 ? "…" : ""),
+        prompt: trimmed,
+        length: targetDurationRange,
+      },
+      ...recipes,
+    ].slice(0, 6);
+    setRecipes(next);
+    try {
+      localStorage.setItem(RECIPES_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }
+
+  function handleDeleteRecipe(id: string) {
+    const next = recipes.filter((r) => r.id !== id);
+    setRecipes(next);
+    try {
+      localStorage.setItem(RECIPES_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }
+
   async function handleGenerate() {
     if (!vodUrl.trim()) return;
     setJobLoading(true);
@@ -207,6 +299,7 @@ export default function StudioPage() {
         max_clips: maxClips,
         enable_captions: enableCaptions,
         lookback_minutes: lookbackMinutes,
+        target_duration_range: targetDurationRange,
       });
       setJob(created);
       localStorage.setItem(ACTIVE_JOB_KEY, created.id);
@@ -250,11 +343,14 @@ export default function StudioPage() {
           />
         ) : (
           <div className="space-y-6">
-            {/* Top Twitch Channels 1-Click Picker */}
+            {/* Top Twitch Channels + Search + Categories */}
             <TopChannelsBar
               channels={channels}
               loading={channelsLoading}
-              onSelect={handleSelectChannel}
+              activeCategory={activeCategory}
+              onCategoryChange={handleCategoryChange}
+              onSelectChannel={handleSelectChannel}
+              onSelectVod={handleSelectVodUrl}
             />
 
             {/* Step 1: VOD URL + Free Scan */}
@@ -363,10 +459,57 @@ export default function StudioPage() {
               </div>
 
               <div>
-                <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                  <Wand2 className="h-3.5 w-3.5 text-violet-400" />
-                  <span>Optional Custom Freeform Prompt</span>
-                </label>
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                    <Wand2 className="h-3.5 w-3.5 text-violet-400" />
+                    <span>Optional Custom Freeform Prompt</span>
+                  </label>
+                  {customPrompt.trim() && (
+                    <button
+                      type="button"
+                      onClick={handleSaveRecipe}
+                      className="flex items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-500/10 px-2 py-0.5 text-[11px] font-semibold text-violet-300 hover:bg-violet-500/20"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>Save Recipe</span>
+                    </button>
+                  )}
+                </div>
+
+                {recipes.length > 0 && (
+                  <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                    <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                      <Bookmark className="h-3 w-3" />
+                      Recipes:
+                    </span>
+                    {recipes.map((r) => (
+                      <div
+                        key={r.id}
+                        className="flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-950 px-2.5 py-0.5 text-[11px] text-zinc-300"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCustomPrompt(r.prompt);
+                            setTargetDurationRange(r.length);
+                          }}
+                          className="hover:text-violet-300"
+                        >
+                          {r.label}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteRecipe(r.id)}
+                          className="text-zinc-500 hover:text-red-400"
+                          title="Remove recipe"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <input
                   type="text"
                   placeholder='e.g. "Find moments where he talks about Valorant tournaments or laughs uncontrollably"'
@@ -376,7 +519,7 @@ export default function StudioPage() {
                 />
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-3">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-zinc-400">AI Judge Tier</label>
                   <select
@@ -399,6 +542,19 @@ export default function StudioPage() {
                     <option value={1}>1 Clip</option>
                     <option value={3}>3 Clips</option>
                     <option value={5}>5 Clips</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-400">Clip Length</label>
+                  <select
+                    value={targetDurationRange}
+                    onChange={(e) => setTargetDurationRange(e.target.value as ClipLengthRange)}
+                    className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
+                  >
+                    <option value="15-30">15–30s (Punchy)</option>
+                    <option value="30-60">30–60s (Balanced)</option>
+                    <option value="60-90">60–90s (Story / Podcast)</option>
                   </select>
                 </div>
 

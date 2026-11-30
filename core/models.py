@@ -31,6 +31,12 @@ class CaptionStyle(str, Enum):
     NONE = "none"
 
 
+class ClipLengthRange(str, Enum):
+    SHORT = "15-30"
+    BALANCED = "30-60"
+    STORY = "60-90"
+
+
 class WebcamQuadrant(str, Enum):
     TOP_LEFT = "top_left"
     TOP_RIGHT = "top_right"

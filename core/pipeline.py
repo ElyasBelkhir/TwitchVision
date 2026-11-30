@@ -84,6 +84,7 @@ def run_clipping_pipeline(
     caption_style: CaptionStyle = CaptionStyle.BOLD_YELLOW,
     show_hook_banner: bool = False,
     lookback_minutes: Optional[int] = None,
+    target_duration_range: str = "30-60",
     watermark_text: Optional[str] = None,
     output_dir: Optional[Path] = None,
     cached_segments: Optional[List[TranscriptSegment]] = None,
@@ -185,28 +186,35 @@ def run_clipping_pipeline(
                 preset=preset,
                 custom_prompt=custom_prompt,
                 max_candidates=settings.MAX_CANDIDATE_WINDOWS,
+                target_duration_range=target_duration_range,
             )
         else:
             # Preset Hype Mode: Transcribe top 12 peak-anchored windows (~$0.007)
             _emit(progress_cb, "transcribe", 40, "Transcribing top hype windows via Groq Whisper...")
             top_moments = hype_moments[: settings.MAX_CANDIDATE_WINDOWS]
             audio_src = meta.audio_url or meta.hls_low_url
+            is_story = target_duration_range == "60-90"
             for idx, m in enumerate(top_moments):
-                dur = min(40.0, max(20.0, m.end_time - m.start_time))
+                win_start = max(0.0, m.start_time - (15.0 if is_story else 0.0))
+                dur = (
+                    min(90.0, max(55.0, m.end_time - win_start + 15.0))
+                    if is_story
+                    else min(55.0 if target_duration_range == "30-60" else 35.0, max(20.0, m.end_time - m.start_time))
+                )
                 win_audio = extract_audio_mp3(
                     audio_src,
                     work_dir / f"win_{idx}.mp3",
-                    start_time=m.start_time,
+                    start_time=win_start,
                     duration=dur,
                 )
-                win_segs = transcribe_audio_file(win_audio, offset_seconds=m.start_time)
+                win_segs = transcribe_audio_file(win_audio, offset_seconds=win_start)
                 segments.extend(win_segs)
                 win_words = [w for s in win_segs for w in s.words]
                 candidates.append(
                     CandidateWindow(
                         candidate_id=idx,
-                        start_time=m.start_time,
-                        end_time=m.start_time + dur,
+                        start_time=win_start,
+                        end_time=win_start + dur,
                         reason=f"Chat spike z={m.velocity_zscore:.1f} ({','.join(m.top_emotes[:3])})",
                         hype_moment=m,
                         transcript_text=" ".join(s.text for s in win_segs),
@@ -239,7 +247,8 @@ def run_clipping_pipeline(
             if not batch:
                 return []
             for c in batch:
-                dur = min(45.0, max(15.0, c.end_time - c.start_time))
+                max_proxy = 95.0 if target_duration_range == "60-90" else 60.0
+                dur = min(max_proxy, max(15.0, c.end_time - c.start_time))
                 proxy_path = work_dir / f"proxy_{c.candidate_id}.mp4"
                 extract_hls_segment(low_url, proxy_path, c.start_time, dur, reencode_low_res=True)
                 c.proxy_clip_path = str(proxy_path)
@@ -248,6 +257,7 @@ def run_clipping_pipeline(
                 preset=preset,
                 custom_prompt=custom_prompt,
                 ai_mode=ai_mode,
+                target_duration_range=target_duration_range,
             )
 
         allow_passive = any(

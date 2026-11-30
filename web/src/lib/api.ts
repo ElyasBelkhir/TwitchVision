@@ -65,15 +65,37 @@ export interface ClipItem {
   user_feedback?: number | null;
 }
 
+export type ClipLengthRange = "15-30" | "30-60" | "60-90";
+export type ChannelCategory = "all" | "irl" | "gaming" | "podcast";
+
 export interface TopChannel {
   login: string;
   display_name: string;
   avatar_url: string;
+  category?: string;
   is_live: boolean;
   viewer_count: number;
   latest_vod_id?: string | null;
   latest_vod_title: string;
   latest_vod_duration: number;
+}
+
+export interface RecentVodItem {
+  id: string;
+  title: string;
+  duration_seconds: number;
+  created_at: string;
+}
+
+export interface StreamerSearchResult {
+  login: string;
+  display_name: string;
+  avatar_url: string;
+  is_live: boolean;
+  viewer_count: number;
+  stream_title: string;
+  game_name: string;
+  recent_vods: RecentVodItem[];
 }
 
 export interface ClipContextResponse {
@@ -176,6 +198,7 @@ export async function createJob(payload: {
   max_clips: number;
   enable_captions: boolean;
   lookback_minutes?: number | null;
+  target_duration_range?: ClipLengthRange;
 }) {
   return apiFetch<JobResponse>("/v1/jobs", {
     method: "POST",
@@ -258,6 +281,12 @@ export async function removeWatchChannel(watchId: string) {
 
 export async function fetchTopChannels() {
   return apiFetch<TopChannel[]>("/v1/vods/channels");
+}
+
+export async function searchChannels(query: string) {
+  return apiFetch<StreamerSearchResult[]>(
+    `/v1/vods/search?q=${encodeURIComponent(query.trim())}`
+  );
 }
 
 export async function fetchRecentJobs(limit = 6) {

@@ -270,12 +270,13 @@ def _youtube_ytdlp_args() -> list[str]:
     args: list[str] = []
 
     yt_proxy = os.getenv("YT_PROXY_URL", "").strip()
+    use_cookies = os.getenv("YT_USE_COOKIES", "").strip() == "1"
     if yt_proxy:
         args.extend(["--proxy", yt_proxy])
-    elif _is_port_open(1080):
+    elif not use_cookies and _is_port_open(1080):
         args.extend(["--proxy", "socks5://127.0.0.1:1080"])
 
-    if os.getenv("YT_USE_COOKIES", "").strip() == "1":
+    if use_cookies:
         cookies_b64 = os.getenv("YOUTUBE_COOKIES_B64", "").strip()
         if cookies_b64:
             cookie_path = Path(tempfile.gettempdir()) / "tv_yt_cookies.txt"

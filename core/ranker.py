@@ -95,6 +95,14 @@ def build_intent_prompt(preset: PromptPreset, custom_prompt: str = "") -> str:
     return PRESET_INSTRUCTIONS.get(preset, PRESET_INSTRUCTIONS[PromptPreset.FUNNIEST])
 
 
+def _parse_duration_bounds(target_duration_range: str) -> Tuple[float, float]:
+    if target_duration_range == "15-30":
+        return 14.0, 32.0
+    if target_duration_range == "60-90":
+        return 45.0, 92.0
+    return 14.0, 60.0
+
+
 def discover_candidates_from_map(
     segments: List[TranscriptSegment],
     hype_moments: List[HypeMoment],
@@ -102,6 +110,7 @@ def discover_candidates_from_map(
     preset: PromptPreset,
     custom_prompt: str = "",
     max_candidates: int = 10,
+    target_duration_range: str = "30-60",
 ) -> List[CandidateWindow]:
     """
     Stage 2B: Read annotated transcript + chat spikes to propose semantic clip intervals.
@@ -121,7 +130,7 @@ USER INTENT:
 INSTRUCTIONS:
 1. Read the annotated transcript and [CHAT SPIKE] markers below.
 2. Select up to {max_candidates} distinct candidate moments that BEST match the user's intent.
-3. Align each interval to natural setup-to-payoff boundaries (typically 18 to 40 seconds long) so the clip starts on the setup/hook and ends right after the reaction.
+3. Align each interval to natural setup-to-payoff boundaries (typically {target_duration_range} seconds long) so the clip starts on the setup/hook and ends right after the reaction.
 4. Return timestamps in seconds from VOD start (0 to {vod_duration:.0f}).
 
 ANNOTATED TIMELINE:
@@ -300,6 +309,7 @@ def _verify_single_candidate(
     intent: str,
     model_name: str,
     api_key: str,
+    target_duration_range: str = "30-60",
 ) -> Optional[RankedClip]:
     """
     Evaluate a single candidate clip in isolation so Gemini can never mix up
@@ -341,7 +351,7 @@ CLIP CONTEXT:
 TASK:
 Watch and listen to this clip carefully.
 1. Reject if the excitement is off-screen, context-dependent, boring, or misses the user's intent (`standalone_approved=false`).
-2. Provide `trim_start_offset_sec` and `trim_end_offset_sec` (0 to {cand_dur:.1f}s) for a tight 15-35s vertical clip starting right on the hook, aligned to the word timestamps above so no words are cut mid-syllable.
+2. Provide `trim_start_offset_sec` and `trim_end_offset_sec` (0 to {cand_dur:.1f}s) for a tight {target_duration_range}s vertical clip starting right on the hook, aligned to the word timestamps above so no words are cut mid-syllable.
 3. Set `is_passive_react=true` if the clip is mostly unedited third-party video/TV without active streamer commentary or laughter (unless the user prompt asks for reacts/videos), and estimate `streamer_active_ratio` (0.0 to 1.0).
 4. Set `wide_action=true` if full-room physical action needs the whole 16:9 width preserved.
 5. Identify where the streamer's webcam is located (`webcam_quadrant` + normalized 0..1 `webcam_x`, `webcam_y`, `webcam_w`, `webcam_h` if visible, else `none`).
@@ -373,7 +383,10 @@ Watch and listen to this clip carefully.
 
         abs_start = cand.start_time + t_start
         abs_end = cand.start_time + t_end
-        abs_start, abs_end = snap_trim_to_words(cand.words, abs_start, abs_end)
+        min_d, max_d = _parse_duration_bounds(target_duration_range)
+        abs_start, abs_end = snap_trim_to_words(
+            cand.words, abs_start, abs_end, min_dur=min_d, max_dur=max_d
+        )
         abs_start = max(cand.start_time, abs_start)
         abs_end = min(cand.end_time, max(abs_start + 1.0, abs_end))
         clip_words = [
@@ -423,6 +436,7 @@ def verify_and_rank_clips(
     preset: PromptPreset,
     custom_prompt: str = "",
     ai_mode: AIMode = AIMode.STANDARD,
+    target_duration_range: str = "30-60",
 ) -> List[RankedClip]:
     """
     Stage 3: Evaluate each 360p proxy clip in isolated parallel calls so
@@ -447,7 +461,11 @@ def verify_and_rank_clips(
         results = list(
             pool.map(
                 lambda c: _verify_single_candidate(
-                    c, intent=intent, model_name=model_name, api_key=settings.GEMINI_API_KEY
+                    c,
+                    intent=intent,
+                    model_name=model_name,
+                    api_key=settings.GEMINI_API_KEY,
+                    target_duration_range=target_duration_range,
                 ),
                 candidates,
             )

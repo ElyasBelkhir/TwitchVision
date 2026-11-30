@@ -91,6 +91,7 @@ async def _run_job_async(job_id: str) -> None:
                 max_clips=job.max_clips,
                 enable_captions=job.enable_captions,
                 lookback_minutes=job.lookback_minutes,
+                target_duration_range=getattr(job, "target_duration_range", "30-60"),
                 watermark_text=watermark,
                 cached_segments=cached_segments,
                 progress_cb=on_progress,

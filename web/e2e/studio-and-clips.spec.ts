@@ -12,6 +12,7 @@ const MOCK_CHANNELS = [
     login: "tarik",
     display_name: "tarik",
     avatar_url: "",
+    category: "gaming",
     is_live: true,
     viewer_count: 24500,
     latest_vod_id: "230001",
@@ -22,11 +23,32 @@ const MOCK_CHANNELS = [
     login: "xqc",
     display_name: "xQc",
     avatar_url: "",
+    category: "irl",
     is_live: false,
     viewer_count: 0,
     latest_vod_id: "230002",
     latest_vod_title: "LATE NIGHT VARIETY",
     latest_vod_duration: 21600,
+  },
+];
+
+const MOCK_SEARCH_RESULTS = [
+  {
+    login: "jasontheween",
+    display_name: "jasontheween",
+    avatar_url: "",
+    is_live: false,
+    viewer_count: 0,
+    stream_title: "",
+    game_name: "",
+    recent_vods: [
+      {
+        id: "2944714058",
+        title: "BIGGEST VAL CREATOR TOURNAMENT",
+        duration_seconds: 26284,
+        created_at: "2026-11-29T00:00:00Z",
+      },
+    ],
   },
 ];
 
@@ -111,6 +133,9 @@ async function setupApiMocks(page: Page, options?: { jobPollStatus?: "completed"
     }
     if (url.includes("/v1/vods/channels")) {
       return route.fulfill({ json: MOCK_CHANNELS });
+    }
+    if (url.includes("/v1/vods/search")) {
+      return route.fulfill({ json: MOCK_SEARCH_RESULTS });
     }
     if (url.includes("/v1/vods/preview") && method === "POST") {
       return route.fulfill({ json: MOCK_PREVIEW });
@@ -197,8 +222,20 @@ test("Studio: 1-click Top Channel triggers preview and clickable HypeTimeline", 
 
   await page.goto("/");
 
-  // Top channels strip should render
-  await expect(page.getByText("1-Click Top Twitch Channels")).toBeVisible();
+  // Category tabs and search box should render
+  await expect(page.getByRole("button", { name: "IRL & Drama" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Podcasts & Longform" })).toBeVisible();
+
+  // Search for a streamer and pick their VOD
+  await page.getByPlaceholder("Search any Twitch streamer...").fill("jason");
+  await page.getByRole("button", { name: /jasontheween/i }).first().click();
+  await page.getByRole("button", { name: /BIGGEST VAL CREATOR TOURNAMENT/i }).click();
+  await expect(page.locator('input[placeholder*="twitch.tv/tarik"]')).toHaveValue(
+    "https://www.twitch.tv/videos/2944714058"
+  );
+
+  // Switch to Gaming & Esports tab and click tarik
+  await page.getByRole("button", { name: "Gaming & Esports" }).click();
   const tarikBtn = page.getByRole("button", { name: /tarik/i }).first();
   await expect(tarikBtn).toBeVisible();
 
@@ -209,9 +246,11 @@ test("Studio: 1-click Top Channel triggers preview and clickable HypeTimeline", 
   );
   await expect(page.getByText("tarik LIVE")).toBeVisible();
 
-  // HypeTimeline spike bars render; clicking first bar displays peak details
+  // HypeTimeline spike bars render; clicking recipe chip populates custom prompt
   await expect(page.getByText(/Chat Hype Timeline/i)).toBeVisible();
   await expect(page.getByText("KEKW", { exact: true }).first()).toBeVisible();
+  await page.getByRole("button", { name: "Drama & Friend Lore" }).click();
+  await expect(page.getByText("Using custom prompt below")).toBeVisible();
 });
 
 test("Studio: Generate Clips shows 5-stage stepper and resumes job across reload", async ({

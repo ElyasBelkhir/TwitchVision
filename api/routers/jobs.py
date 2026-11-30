@@ -28,7 +28,7 @@ from api.services.credits import (
 )
 from core.config import is_admin_email
 from core.ingest import VodAccessError, extract_vod_id, normalize_vod_url
-from core.models import AIMode, PromptPreset, ScanMode
+from core.models import AIMode, ClipLengthRange, PromptPreset, ScanMode
 
 router = APIRouter(prefix="/v1/jobs", tags=["jobs"])
 
@@ -43,6 +43,7 @@ class CreateJobRequest(BaseModel):
     max_clips: int = Field(default=3, ge=1, le=10)
     enable_captions: bool = True
     lookback_minutes: Optional[int] = Field(default=None, ge=5, le=180)
+    target_duration_range: ClipLengthRange = ClipLengthRange.BALANCED
 
 
 class JobResponse(BaseModel):
@@ -128,6 +129,7 @@ async def create_job(
         max_clips=body.max_clips,
         enable_captions=body.enable_captions,
         lookback_minutes=body.lookback_minutes,
+        target_duration_range=body.target_duration_range.value,
         status=JobStatus.QUEUED.value,
         stage="queued",
         progress_percent=0,

@@ -30,22 +30,31 @@ from core.models import AIMode, HypeMoment, ScanMode
 
 router = APIRouter(prefix="/v1/vods", tags=["vods"])
 
-FEATURED_CHANNELS = [
-    "tarik",
-    "jasontheween",
-    "stableronaldo",
-    "caedrel",
-    "xqc",
-    "kaicenat",
-    "caseoh_",
-    "summit1g",
-]
+FEATURED_CHANNELS: dict[str, str] = {
+    "tarik": "gaming",
+    "caedrel": "gaming",
+    "shroud": "gaming",
+    "aceu": "gaming",
+    "clix": "gaming",
+    "summit1g": "gaming",
+    "jasontheween": "irl",
+    "stableronaldo": "irl",
+    "kaicenat": "irl",
+    "xqc": "irl",
+    "nmplol": "irl",
+    "caseoh_": "irl",
+    "theyard": "podcast",
+    "trashtaste": "podcast",
+    "fearand": "podcast",
+    "hasanabi": "podcast",
+}
 _CHANNELS_CACHE: dict = {"ts": 0.0, "data": []}
+_SEARCH_CACHE: dict[str, dict] = {}
 
 
 @router.get("/channels")
 async def list_top_channels():
-    """Return featured Twitch channels with live status & latest archive VOD (cached 60s)."""
+    """Return featured Twitch channels with live status, category & latest archive VOD (cached 60s)."""
     now = time.time()
     if _CHANNELS_CACHE["data"] and now - _CHANNELS_CACHE["ts"] < 60.0:
         return _CHANNELS_CACHE["data"]
@@ -82,11 +91,13 @@ async def list_top_channels():
                     vod = edges[0]["node"] if edges else None
                     if not stream and not vod:
                         continue
+                    login = user["login"]
                     results.append(
                         {
-                            "login": user["login"],
-                            "display_name": user.get("displayName") or user["login"],
+                            "login": login,
+                            "display_name": user.get("displayName") or login,
                             "avatar_url": user.get("profileImageURL") or "",
+                            "category": FEATURED_CHANNELS.get(login.lower(), "irl"),
                             "is_live": bool(stream),
                             "viewer_count": (stream or {}).get("viewersCount") or 0,
                             "latest_vod_id": str(vod["id"]) if vod else None,
@@ -105,6 +116,87 @@ async def list_top_channels():
     if results:
         _CHANNELS_CACHE["ts"] = now
         _CHANNELS_CACHE["data"] = results
+    return results
+
+
+@router.get("/search")
+async def search_channels(q: str):
+    """Search any Twitch streamer and return live status + their last 5 archived VODs (cached 60s)."""
+    query_str = (q or "").strip().lower()
+    if len(query_str) < 2:
+        return []
+
+    now = time.time()
+    cached = _SEARCH_CACHE.get(query_str)
+    if cached and now - cached["ts"] < 60.0:
+        return cached["data"]
+
+    gql = """
+    query($q: String!) {
+      searchUsers(userQuery: $q, first: 6) {
+        edges {
+          node {
+            login
+            displayName
+            profileImageURL(width: 70)
+            stream { id viewersCount title game { name } }
+            videos(first: 5, type: ARCHIVE) {
+              edges { node { id title lengthSeconds createdAt } }
+            }
+          }
+        }
+      }
+    }
+    """
+    results = []
+    try:
+        async with httpx.AsyncClient(
+            timeout=8.0, headers={"Client-ID": TWITCH_PUBLIC_CLIENT_ID}
+        ) as client:
+            resp = await client.post(
+                "https://gql.twitch.tv/gql",
+                json={"query": gql, "variables": {"q": query_str}},
+            )
+            if resp.status_code == 200:
+                edges = (
+                    ((resp.json().get("data") or {}).get("searchUsers") or {}).get("edges")
+                    or []
+                )
+                for edge in edges:
+                    node = (edge or {}).get("node") or {}
+                    login = node.get("login")
+                    if not login:
+                        continue
+                    stream = node.get("stream")
+                    vod_edges = ((node.get("videos") or {}).get("edges")) or []
+                    recent_vods = [
+                        {
+                            "id": str(v["node"]["id"]),
+                            "title": v["node"].get("title") or f"VOD {v['node']['id']}",
+                            "duration_seconds": float(v["node"].get("lengthSeconds") or 0),
+                            "created_at": v["node"].get("createdAt") or "",
+                        }
+                        for v in vod_edges
+                        if (v or {}).get("node") and v["node"].get("id")
+                    ]
+                    if not stream and not recent_vods:
+                        continue
+                    results.append(
+                        {
+                            "login": login,
+                            "display_name": node.get("displayName") or login,
+                            "avatar_url": node.get("profileImageURL") or "",
+                            "is_live": bool(stream),
+                            "viewer_count": (stream or {}).get("viewersCount") or 0,
+                            "stream_title": (stream or {}).get("title") or "",
+                            "game_name": ((stream or {}).get("game") or {}).get("name") or "",
+                            "recent_vods": recent_vods,
+                        }
+                    )
+    except Exception:
+        pass
+
+    _SEARCH_CACHE[query_str] = {"ts": now, "data": results}
     return results
 
 
