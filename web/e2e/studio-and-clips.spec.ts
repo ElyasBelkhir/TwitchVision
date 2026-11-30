@@ -273,7 +273,7 @@ test("Clips: Visual Trim Studio modal loads context, toggles safe zone, and queu
 
   // Load ±15s surrounding footage
   await page.getByRole("button", { name: /Load ±15s Surrounding Footage/i }).click();
-  await expect(page.getByText("Context Loaded")).toBeVisible();
+  await expect(page.locator('video[src="https://example.com/ctx_clip1.mp4"]')).toBeVisible();
 
   // Submit re-render
   await page.getByRole("button", { name: /Re-Render at 1080p/i }).click();
