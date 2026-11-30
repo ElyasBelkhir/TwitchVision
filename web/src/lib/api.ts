@@ -1,0 +1,179 @@
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+export type PromptPreset =
+  | "funniest"
+  | "hype_plays"
+  | "rage_fails"
+  | "stories_takes"
+  | "custom";
+
+export type AIMode = "standard" | "pro";
+export type ScanMode = "preset_hype" | "deep_freeform";
+
+export interface HypeMoment {
+  start_time: number;
+  end_time: number;
+  peak_time: number;
+  chat_velocity: number;
+  velocity_zscore: number;
+  top_emotes: string[];
+  composite_score: number;
+}
+
+export interface VodPreviewResponse {
+  vod_id: string;
+  title: string;
+  channel: string;
+  duration_seconds: number;
+  has_cached_transcript: boolean;
+  estimated_credits: number;
+  hype_moments: HypeMoment[];
+}
+
+export interface JobResponse {
+  id: string;
+  vod_id: string;
+  vod_url: string;
+  status: "queued" | "running" | "completed" | "failed";
+  stage: string;
+  progress_percent: number;
+  credits_reserved: number;
+  credits_charged: number;
+  error_message?: string | null;
+}
+
+export interface ClipItem {
+  id: string;
+  job_id: string;
+  vod_id: string;
+  rank: number;
+  start_time: number;
+  end_time: number;
+  duration_seconds: number;
+  overall_score: number;
+  confidence: number;
+  intent_match_score: number;
+  hook_caption: string;
+  proof_of_humor: string;
+  hook_strength: string;
+  transcription: string;
+  video_url: string;
+  thumbnail_url?: string | null;
+  user_feedback?: number | null;
+}
+
+export interface LedgerEntry {
+  id: string;
+  entry_type: string;
+  delta: number;
+  balance_after: number;
+  description: string;
+  created_at: string;
+}
+
+export interface UserProfile {
+  user_id: string;
+  email: string;
+  twitch_login?: string | null;
+  tier: string;
+  credit_balance: number;
+}
+
+export function getStoredToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return localStorage.getItem("tv_token");
+}
+
+export function setStoredToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  if (token) localStorage.setItem("tv_token", token);
+  else localStorage.removeItem("tv_token");
+}
+
+async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(init.headers as Record<string, string> | undefined),
+  };
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `Request failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function loginByEmail(email: string) {
+  const data = await apiFetch<UserProfile & { access_token: string }>("/v1/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+  setStoredToken(data.access_token);
+  return data;
+}
+
+export async function fetchMe() {
+  return apiFetch<UserProfile>("/v1/auth/me");
+}
+
+export async function previewVod(payload: {
+  vod_url: string;
+  scan_mode: ScanMode;
+  ai_mode: AIMode;
+  max_clips: number;
+}) {
+  return apiFetch<VodPreviewResponse>("/v1/vods/preview", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createJob(payload: {
+  vod_url: string;
+  vod_duration_seconds: number;
+  preset: PromptPreset;
+  custom_prompt: string;
+  ai_mode: AIMode;
+  scan_mode: ScanMode;
+  max_clips: number;
+  enable_captions: boolean;
+}) {
+  return apiFetch<JobResponse>("/v1/jobs", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchJob(jobId: string) {
+  return apiFetch<JobResponse>(`/v1/jobs/${jobId}`);
+}
+
+export async function fetchClips(jobId?: string) {
+  const qs = jobId ? `?job_id=${encodeURIComponent(jobId)}` : "";
+  return apiFetch<ClipItem[]>(`/v1/clips${qs}`);
+}
+
+export async function sendClipFeedback(clipId: string, rating: 1 | -1) {
+  return apiFetch<{ clip_id: string; user_feedback: number }>(`/v1/clips/${clipId}/feedback`, {
+    method: "POST",
+    body: JSON.stringify({ rating }),
+  });
+}
+
+export async function fetchLedger() {
+  return apiFetch<{ credit_balance: number; tier: string; entries: LedgerEntry[] }>(
+    "/v1/billing/ledger"
+  );
+}
+
+export async function startCheckout(product_key: string) {
+  return apiFetch<{ checkout_url: string }>("/v1/billing/checkout", {
+    method: "POST",
+    body: JSON.stringify({ product_key }),
+  });
+}
