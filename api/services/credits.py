@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.models_db import CreditLedger, LedgerEntryType, SubscriptionTier, User
+from core.config import is_admin_email
 from core.models import AIMode, ScanMode
 
 TIER_MAX_VOD_HOURS = {
@@ -130,11 +131,14 @@ async def reserve_credits(
     job_id: str,
     description: str = "Job credit reservation",
 ) -> int:
-    """Atomically deduct `amount` credits before queuing a job."""
+    """Atomically deduct `amount` credits before queuing a job (free for admin emails)."""
     if amount <= 0:
         raise ValueError("Reservation amount must be positive")
 
     user = await _get_locked_user(session, user_id)
+    if is_admin_email(user.email):
+        return user.credit_balance
+
     if user.credit_balance < amount:
         raise InsufficientCreditsError(
             f"Need {amount} credits, available balance is {user.credit_balance}."

@@ -30,6 +30,8 @@ TWITCH_EMOTE_WEIGHTS: Dict[str, float] = {
     "kekw": 1.0,
     "lulw": 0.95,
     "lul": 0.85,
+    "lol": 0.85,
+    "lo": 0.85,
     "icant": 1.0,
     "lmao": 0.9,
     "lmfao": 0.95,
@@ -43,6 +45,8 @@ TWITCH_EMOTE_WEIGHTS: Dict[str, float] = {
     "pepega": 0.75,
     "clueless": 0.7,
     "aware": 0.75,
+    "cooked": 0.75,
+    "nah": 0.65,
     "catjam": 0.55,
     "ez": 0.45,
     "rip": 0.7,
@@ -53,11 +57,16 @@ TWITCH_EMOTE_WEIGHTS: Dict[str, float] = {
     "l": 0.4,
 }
 
-COMEDY_EMOTES = {"omegalul", "kekw", "lulw", "lul", "icant", "lmao", "lmfao", "pepelaugh", "pepega", "clueless"}
+COMEDY_EMOTES = {
+    "omegalul", "kekw", "lulw", "lul", "lol", "lo",
+    "icant", "lmao", "lmfao", "pepelaugh", "pepega", "clueless",
+}
 HYPE_EMOTES = {"pog", "pogu", "pogchamp", "pagman", "ez", "w", "what", "monkaw"}
 
 _ELONGATED_RE = re.compile(r"(.)\1{3,}", re.IGNORECASE)
 _QUESTION_SPAM_RE = re.compile(r"\?{2,}")
+_LAUGH_EMOJI_RE = re.compile(r"[😭💀😂🤣]")
+_LOL_VARIANT_RE = re.compile(r"\b(?:l+o+l+|l+o{2,})\b", re.IGNORECASE)
 
 
 def score_twitch_message(text: str, sia: SentimentIntensityAnalyzer) -> Tuple[float, float, List[str]]:
@@ -73,6 +82,11 @@ def score_twitch_message(text: str, sia: SentimentIntensityAnalyzer) -> Tuple[fl
         if tok in TWITCH_EMOTE_WEIGHTS:
             matched.append(tok.upper())
             emote_total += TWITCH_EMOTE_WEIGHTS[tok]
+
+    if _LOL_VARIANT_RE.search(text):
+        emote_total += 0.6
+    if _LAUGH_EMOJI_RE.search(text):
+        emote_total += 0.75
 
     # Bonus for ALL-CAPS shouting, elongated words ("NOOOOO"), or "???" bursts
     alpha_chars = [c for c in text if c.isalpha()]

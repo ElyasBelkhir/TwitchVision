@@ -24,6 +24,7 @@ from api.services.credits import (
     reserve_credits,
     validate_tier_limits,
 )
+from core.config import is_admin_email
 from core.ingest import extract_vod_id, normalize_vod_url
 from core.models import AIMode, PromptPreset, ScanMode
 
@@ -92,12 +93,16 @@ async def create_job(
     cached = cache_res.scalar_one_or_none()
     has_cached_transcript = bool(cached and cached.transcript_r2_key)
 
-    est_credits = estimate_job_credits(
-        duration_seconds=body.vod_duration_seconds,
-        scan_mode=body.scan_mode,
-        ai_mode=body.ai_mode,
-        max_clips=body.max_clips,
-        has_cached_transcript=has_cached_transcript,
+    est_credits = (
+        0
+        if is_admin_email(user.email)
+        else estimate_job_credits(
+            duration_seconds=body.vod_duration_seconds,
+            scan_mode=body.scan_mode,
+            ai_mode=body.ai_mode,
+            max_clips=body.max_clips,
+            has_cached_transcript=has_cached_transcript,
+        )
     )
 
     job = Job(
@@ -120,18 +125,19 @@ async def create_job(
     await db.commit()
     await db.refresh(job)
 
-    try:
-        await reserve_credits(
-            session=db,
-            user_id=user.id,
-            amount=est_credits,
-            job_id=job.id,
-            description=f"Reserve {est_credits} credits for VOD {vod_id}",
-        )
-    except InsufficientCreditsError as e:
-        await db.delete(job)
-        await db.commit()
-        raise HTTPException(status_code=402, detail=str(e))
+    if est_credits > 0:
+        try:
+            await reserve_credits(
+                session=db,
+                user_id=user.id,
+                amount=est_credits,
+                job_id=job.id,
+                description=f"Reserve {est_credits} credits for VOD {vod_id}",
+            )
+        except InsufficientCreditsError as e:
+            await db.delete(job)
+            await db.commit()
+            raise HTTPException(status_code=402, detail=str(e))
 
     background_tasks.add_task(_dispatch_worker, job.id)
     return JobResponse(

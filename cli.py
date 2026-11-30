@@ -3,6 +3,7 @@
 Updated TwitchVision CLI using the cost-optimized core/ pipeline.
 """
 import argparse
+from pathlib import Path
 from dotenv import load_dotenv
 
 from core.models import AIMode, PipelineProgress, PromptPreset, ScanMode
@@ -31,6 +32,7 @@ def main() -> None:
     )
     parser.add_argument("--max-clips", type=int, default=3)
     parser.add_argument("--no-captions", action="store_true")
+    parser.add_argument("--output-dir", default=None, help="Custom output directory")
     args = parser.parse_args()
 
     def on_progress(p: PipelineProgress) -> None:
@@ -44,6 +46,7 @@ def main() -> None:
         scan_mode=ScanMode(args.scan_mode),
         max_clips=args.max_clips,
         enable_captions=not args.no_captions,
+        output_dir=Path(args.output_dir) if args.output_dir else None,
         progress_cb=on_progress,
     )
 

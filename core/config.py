@@ -87,6 +87,14 @@ class Settings(BaseSettings):
     # Guardrails
     FREE_DAILY_JOB_CAP: int = 500
     CACHE_TTL_HOURS: int = 72
+    ADMIN_EMAILS: str = "belkhirelyas@gmail.com"
+
+
+def is_admin_email(email: str) -> bool:
+    """Return True if email is in ADMIN_EMAILS (unlimited credits & Pro access)."""
+    raw = get_settings().ADMIN_EMAILS or ""
+    allowed = {e.strip().lower() for e in raw.split(",") if e.strip()}
+    return email.strip().lower() in allowed
 
 
 @lru_cache(maxsize=1)

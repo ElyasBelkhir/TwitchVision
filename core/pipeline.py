@@ -14,6 +14,7 @@ from typing import Callable, List, Optional
 from core.config import get_settings
 from core.hype import analyze_chat_hype
 from core.ingest import (
+    VodAccessError,
     download_chat_only,
     extract_audio_mp3,
     extract_hls_segment,
@@ -83,21 +84,27 @@ def run_clipping_pipeline(
     with tempfile.TemporaryDirectory(prefix="tv_job_") as tmp:
         work_dir = Path(tmp)
 
-        # Stage 0: Metadata + Chat Only
+        # Stage 0 & 1: Metadata + Chat (optional in deep_freeform mode)
         _emit(progress_cb, "ingest", 10, "Fetching Twitch VOD metadata and chat replay...")
         meta = fetch_vod_metadata(vod_url_or_id)
-        chat_path = download_chat_only(
-            meta.vod_id,
-            work_dir / "chat",
-            oauth_token=oauth_token,
-            vod_duration=meta.duration_seconds,
-        )
-
-        # Stage 1: Twitch-Native Hype Detection (preset-aware)
-        _emit(progress_cb, "hype", 25, "Analyzing Twitch chat emotes and velocity spikes...")
-        messages, hype_moments = analyze_chat_hype(
-            chat_path, meta.duration_seconds, preset=preset.value
-        )
+        is_freeform = scan_mode == ScanMode.DEEP_FREEFORM or bool(custom_prompt.strip())
+        messages = []
+        hype_moments = []
+        try:
+            chat_path = download_chat_only(
+                meta.vod_id,
+                work_dir / "chat",
+                oauth_token=oauth_token,
+                vod_duration=meta.duration_seconds,
+            )
+            _emit(progress_cb, "hype", 25, "Analyzing Twitch chat emotes and velocity spikes...")
+            messages, hype_moments = analyze_chat_hype(
+                chat_path, meta.duration_seconds, preset=preset.value
+            )
+        except VodAccessError:
+            if not is_freeform:
+                raise
+            _emit(progress_cb, "hype", 25, "Chat replay unavailable; continuing with full-audio transcript...")
 
         # Stage 2: Transcript & Candidate Discovery
         segments: List[TranscriptSegment] = cached_segments or []

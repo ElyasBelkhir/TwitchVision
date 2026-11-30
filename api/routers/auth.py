@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.db import get_db
 from api.models_db import LedgerEntryType, SubscriptionTier, User
 from api.services.credits import grant_credits
-from core.config import get_settings
+from core.config import get_settings, is_admin_email
 
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
 security = HTTPBearer(auto_error=False)
@@ -85,11 +85,12 @@ async def _get_or_create_user(
     res = await db.execute(select(User).where(User.email == email))
     user = res.scalar_one_or_none()
     if not user:
+        admin = is_admin_email(email)
         user = User(
             email=email,
             twitch_user_id=twitch_user_id,
             twitch_login=twitch_login,
-            tier=SubscriptionTier.FREE.value,
+            tier=SubscriptionTier.PRO.value if admin else SubscriptionTier.FREE.value,
             credit_balance=0,
         )
         db.add(user)
@@ -98,11 +99,16 @@ async def _get_or_create_user(
         await grant_credits(
             session=db,
             user_id=user.id,
-            amount=10,
+            amount=999999 if admin else 10,
             entry_type=LedgerEntryType.STARTER_GRANT,
-            description="Free Starter pack (10 credits)",
+            description="Admin unlimited credits" if admin else "Free Starter pack (10 credits)",
             idempotency_key=f"starter:{user.id}",
         )
+        await db.refresh(user)
+    elif is_admin_email(user.email) and (user.tier != SubscriptionTier.PRO.value or user.credit_balance < 999999):
+        user.tier = SubscriptionTier.PRO.value
+        user.credit_balance = max(user.credit_balance, 999999)
+        await db.commit()
         await db.refresh(user)
     return user
 
