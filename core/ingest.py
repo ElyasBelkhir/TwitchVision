@@ -255,6 +255,43 @@ def fetch_vod_metadata(vod_url_or_id: str) -> VodMetadata:
     )
 
 
+def download_youtube_media(url: str, output_dir: Path) -> Path:
+    """Download YouTube video+audio locally via yt-dlp so FFmpeg never hits 403 on raw googlevideo URLs."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    out_template = str(output_dir / "yt_source.%(ext)s")
+    target_url = normalize_vod_url(url)
+    cmd = [
+        _resolve_bin("yt-dlp"),
+        "--no-playlist",
+        "--no-warnings",
+        "-f",
+        "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best[height<=1080]/best",
+        "--merge-output-format",
+        "mp4",
+        "-o",
+        out_template,
+        *_youtube_ytdlp_args(),
+        target_url,
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+    if result.returncode != 0:
+        stderr = result.stderr.strip()
+        lower = stderr.lower()
+        if any(tok in lower for tok in ("not a bot", "sign in to confirm", "cookies")):
+            raise VodAccessError(
+                "YouTube blocked this server IP as a bot. Set YOUTUBE_COOKIES_B64 on Railway/Modal or try another video."
+            )
+        raise RuntimeError(f"yt-dlp download failed for {target_url}: {stderr[-500:]}")
+    for ext in ("mp4", "mkv", "webm"):
+        candidate = output_dir / f"yt_source.{ext}"
+        if candidate.exists():
+            return candidate
+    matches = sorted(output_dir.glob("yt_source.*"))
+    if matches:
+        return matches[0]
+    raise RuntimeError(f"yt-dlp download produced no output file in {output_dir}")
+
+
 def fetch_youtube_heatmap(url: str) -> list[dict]:
     """
     Fetch YouTube 'Most Replayed' heatmap buckets via yt-dlp without downloading video.

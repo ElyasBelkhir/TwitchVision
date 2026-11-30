@@ -19,7 +19,7 @@ from api.services.credits import InsufficientCreditsError, reserve_credits
 from api.services.notifications import send_discord_clip_webhook
 from api.services.storage import R2Storage
 from core.config import is_admin_email
-from core.ingest import extract_hls_segment, fetch_vod_metadata
+from core.ingest import download_youtube_media, extract_hls_segment, fetch_vod_metadata
 from core.models import CaptionStyle
 
 router = APIRouter(prefix="/v1/clips", tags=["clips"])
@@ -241,8 +241,14 @@ async def get_clip_context_preview(
         if not low_url:
             raise RuntimeError("No stream URL available")
         with tempfile.TemporaryDirectory(prefix="tv_ctx_") as tmp:
-            out_path = Path(tmp) / f"ctx_{clip.id}.mp4"
-            extract_hls_segment(low_url, out_path, ctx_start, ctx_dur, reencode_low_res=True)
+            tmp_dir = Path(tmp)
+            src_url = (
+                str(download_youtube_media(meta.url, tmp_dir))
+                if (meta.source == "youtube" or meta.vod_id.startswith("yt_"))
+                else low_url
+            )
+            out_path = tmp_dir / f"ctx_{clip.id}.mp4"
+            extract_hls_segment(src_url, out_path, ctx_start, ctx_dur, reencode_low_res=True)
             storage.upload_file(out_path, ctx_key, content_type="video/mp4")
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Failed to load context footage: {e}") from e

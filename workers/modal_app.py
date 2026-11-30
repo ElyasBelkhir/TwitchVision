@@ -208,7 +208,7 @@ async def _run_rerender_async(
     from api.db import AsyncSessionLocal
     from api.models_db import Clip, Job, SubscriptionTier, User
     from api.services.storage import R2Storage
-    from core.ingest import extract_hls_segment, fetch_vod_metadata
+    from core.ingest import download_youtube_media, extract_hls_segment, fetch_vod_metadata
     from core.models import CaptionStyle, RankedClip
     from core.render import render_vertical_clip
 
@@ -234,8 +234,13 @@ async def _run_rerender_async(
         dur = max(5.0, end_time - start_time)
         with tempfile.TemporaryDirectory(prefix="tv_rerender_") as tmp:
             tmp_dir = Path(tmp)
+            src_url = (
+                str(download_youtube_media(meta.url, tmp_dir))
+                if (meta.source == "youtube" or meta.vod_id.startswith("yt_"))
+                else high_url
+            )
             hq_seg = tmp_dir / "hq.mp4"
-            extract_hls_segment(high_url, hq_seg, start_time, dur, reencode_low_res=False)
+            extract_hls_segment(src_url, hq_seg, start_time, dur, reencode_low_res=False)
 
             ranked = RankedClip(
                 candidate_id=0,

@@ -16,6 +16,7 @@ from core.hype import analyze_chat_hype, detect_youtube_heatmap_moments
 from core.ingest import (
     VodAccessError,
     download_chat_only,
+    download_youtube_media,
     download_youtube_subtitles,
     extract_audio_mp3,
     extract_hls_segment,
@@ -121,6 +122,11 @@ def run_clipping_pipeline(
         hype_moments = []
 
         if is_youtube:
+            _emit(progress_cb, "ingest", 15, "Downloading YouTube video via yt-dlp...")
+            local_yt = download_youtube_media(meta.url, work_dir)
+            meta.audio_url = str(local_yt)
+            meta.hls_low_url = str(local_yt)
+            meta.hls_high_url = str(local_yt)
             _emit(progress_cb, "hype", 25, "Analyzing YouTube replay heatmap...")
             heatmap = fetch_youtube_heatmap(meta.url)
             hype_moments = detect_youtube_heatmap_moments(heatmap, effective_end)
