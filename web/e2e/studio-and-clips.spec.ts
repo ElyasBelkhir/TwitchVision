@@ -211,7 +211,7 @@ test("Studio: 1-click Top Channel triggers preview and clickable HypeTimeline", 
 
   // HypeTimeline spike bars render; clicking first bar displays peak details
   await expect(page.getByText(/Chat Hype Timeline/i)).toBeVisible();
-  await expect(page.getByText(/KEKW/)).toBeVisible();
+  await expect(page.getByText("KEKW", { exact: true }).first()).toBeVisible();
 });
 
 test("Studio: Generate Clips shows 5-stage stepper and resumes job across reload", async ({
@@ -269,7 +269,7 @@ test("Clips: Visual Trim Studio modal loads context, toggles safe zone, and queu
 
   // Toggle TikTok Safe Zone overlay
   await page.getByRole("button", { name: /Safe Zone/i }).click();
-  await expect(page.getByText("TIKTOK UI ZONE")).toBeVisible();
+  await expect(page.getByText("UI Icons")).toBeVisible();
 
   // Load ±15s surrounding footage
   await page.getByRole("button", { name: /Load ±15s Surrounding Footage/i }).click();
