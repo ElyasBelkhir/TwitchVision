@@ -25,7 +25,7 @@ from api.services.credits import (
     validate_tier_limits,
 )
 from core.config import is_admin_email
-from core.ingest import extract_vod_id, normalize_vod_url
+from core.ingest import VodAccessError, extract_vod_id, normalize_vod_url
 from core.models import AIMode, PromptPreset, ScanMode
 
 router = APIRouter(prefix="/v1/jobs", tags=["jobs"])
@@ -77,6 +77,8 @@ async def create_job(
     try:
         vod_id = extract_vod_id(body.vod_url)
         vod_url = normalize_vod_url(vod_id)
+    except VodAccessError as e:
+        raise HTTPException(status_code=403, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
