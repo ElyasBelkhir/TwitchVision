@@ -38,6 +38,7 @@ env/
 workdir/
 .neon
 .railway/
+evals/.cache/
 
 # IDE
 .vscode/

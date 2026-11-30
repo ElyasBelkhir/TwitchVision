@@ -8,6 +8,7 @@ Replaces raw VADER thresholds with:
 """
 import json
 import re
+import subprocess
 from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -69,12 +70,17 @@ _LAUGH_EMOJI_RE = re.compile(r"[😭💀😂🤣]")
 _LOL_VARIANT_RE = re.compile(r"\b(?:l+o+l+|l+o{2,})\b", re.IGNORECASE)
 
 
-def score_twitch_message(text: str, sia: SentimentIntensityAnalyzer) -> Tuple[float, float, List[str]]:
+def score_twitch_message(
+    text: str,
+    sia: SentimentIntensityAnalyzer,
+    extra_comedy_emotes: set[str] | None = None,
+) -> Tuple[float, float, List[str]]:
     """
     Return (vader_compound, twitch_emote_score [0..1], matched_emotes).
     """
     vader = float(sia.polarity_scores(text)["compound"])
     tokens = re.findall(r"[A-Za-z0-9_]+", text.lower())
+    extra_lower = {e.lower() for e in extra_comedy_emotes} if extra_comedy_emotes else set()
 
     matched = []
     emote_total = 0.0
@@ -82,6 +88,9 @@ def score_twitch_message(text: str, sia: SentimentIntensityAnalyzer) -> Tuple[fl
         if tok in TWITCH_EMOTE_WEIGHTS:
             matched.append(tok.upper())
             emote_total += TWITCH_EMOTE_WEIGHTS[tok]
+        elif tok in extra_lower:
+            matched.append(tok.upper())
+            emote_total += 0.85
 
     if _LOL_VARIANT_RE.search(text):
         emote_total += 0.6
@@ -101,7 +110,10 @@ def score_twitch_message(text: str, sia: SentimentIntensityAnalyzer) -> Tuple[fl
     return vader, emote_score, matched
 
 
-def parse_chat_file(chat_path: Path) -> List[ChatMessage]:
+def parse_chat_file(
+    chat_path: Path,
+    extra_comedy_emotes: set[str] | None = None,
+) -> List[ChatMessage]:
     """Parse Twitch verbose_chat.json into sorted ChatMessage models."""
     with open(chat_path, "r", encoding="utf-8") as f:
         raw = json.load(f)
@@ -125,7 +137,7 @@ def parse_chat_file(chat_path: Path) -> List[ChatMessage]:
             if not text:
                 continue
 
-            vader, emote_score, _ = score_twitch_message(text, sia)
+            vader, emote_score, _ = score_twitch_message(text, sia, extra_comedy_emotes=extra_comedy_emotes)
             messages.append(
                 ChatMessage(
                     timestamp=ts,
@@ -149,6 +161,8 @@ def detect_hype_moments(
     step_size: int | None = None,
     min_messages: int | None = None,
     preset: str = "funniest",
+    extra_comedy_emotes: set[str] | None = None,
+    min_spacing_sec: float = 180.0,
 ) -> List[HypeMoment]:
     """
     Detect hype spikes using adaptive velocity Z-score + Twitch emote density + unique chatters.
@@ -200,13 +214,15 @@ def detect_hype_moments(
         unique_ratio = len({m.username for m in win_messages}) / len(win_messages)
 
         # Extract top emotes in this window
+        extra_lower = {e.lower() for e in extra_comedy_emotes} if extra_comedy_emotes else set()
+        all_comedy = COMEDY_EMOTES | extra_lower
         emote_counter: Counter[str] = Counter()
         comedy_hits = 0
         for m in win_messages:
             for tok in re.findall(r"[A-Za-z0-9_]+", m.text.lower()):
-                if tok in TWITCH_EMOTE_WEIGHTS:
+                if tok in TWITCH_EMOTE_WEIGHTS or tok in extra_lower:
                     emote_counter[tok.upper()] += 1
-                    if tok in COMEDY_EMOTES:
+                    if tok in all_comedy:
                         comedy_hits += 1
         top_emotes = [e for e, _ in emote_counter.most_common(4)]
         comedy_boost = min(comedy_hits / max(1, len(win_messages)), 1.0) if preset == "funniest" else 0.0
@@ -243,6 +259,14 @@ def detect_hype_moments(
 
     merged = _merge_overlapping(raw_moments, vod_duration=vod_duration)
     merged.sort(key=lambda m: m.composite_score, reverse=True)
+
+    if min_spacing_sec > 0 and vod_duration >= 600.0:
+        kept: List[HypeMoment] = []
+        for moment in merged:
+            if all(abs(moment.peak_time - k.peak_time) >= min_spacing_sec for k in kept):
+                kept.append(moment)
+        return kept
+
     return merged
 
 
@@ -288,8 +312,61 @@ def analyze_chat_hype(
     chat_path: Path,
     vod_duration: float,
     preset: str = "funniest",
+    extra_comedy_emotes: set[str] | None = None,
+    min_spacing_sec: float = 180.0,
 ) -> Tuple[List[ChatMessage], List[HypeMoment]]:
     """Parse chat JSON and return (messages, ranked_hype_moments)."""
-    messages = parse_chat_file(chat_path)
-    moments = detect_hype_moments(messages, vod_duration, preset=preset)
+    messages = parse_chat_file(chat_path, extra_comedy_emotes=extra_comedy_emotes)
+    moments = detect_hype_moments(
+        messages,
+        vod_duration,
+        preset=preset,
+        extra_comedy_emotes=extra_comedy_emotes,
+        min_spacing_sec=min_spacing_sec,
+    )
     return messages, moments
+
+
+_EBUR128_LINE_RE = re.compile(r"\bt:\s*([\d.]+).*?\bM:\s*(-?[\d.]+)")
+
+
+def analyze_audio_energy(audio_path: Path, bucket_sec: float = 1.0) -> list[tuple[float, float]]:
+    """
+    Analyze audio loudness over time using ffmpeg ebur128 to detect loud laughter/reaction spikes.
+    Returns a list of (bucket_start_sec, normalized_energy [0..1]) tuples, or [] if ffmpeg fails.
+    """
+    if bucket_sec <= 0 or not Path(audio_path).exists():
+        return []
+
+    cmd = [
+        "ffmpeg",
+        "-nostats",
+        "-i",
+        str(audio_path),
+        "-af",
+        "ebur128=peak=none",
+        "-f",
+        "null",
+        "-",
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except Exception:
+        return []
+
+    if result.returncode != 0:
+        return []
+
+    buckets: Dict[int, float] = {}
+    for line in result.stderr.splitlines():
+        match = _EBUR128_LINE_RE.search(line)
+        if not match:
+            continue
+        ts = float(match.group(1))
+        momentary_lufs = float(match.group(2))
+        energy = min(max((momentary_lufs + 60.0) / 60.0, 0.0), 1.0)
+        idx = int(ts // bucket_sec)
+        if idx not in buckets or energy > buckets[idx]:
+            buckets[idx] = energy
+
+    return [(idx * bucket_sec, buckets[idx]) for idx in sorted(buckets)]

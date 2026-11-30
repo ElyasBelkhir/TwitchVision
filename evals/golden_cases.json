@@ -1,0 +1,79 @@
+[
+  {
+    "id": "jason_violin_break",
+    "vod_id": "2943651861",
+    "streamer": "JasonTheWeen",
+    "preset": "funniest",
+    "expected_pass": true,
+    "chat_zscore": 26.3,
+    "top_emotes": ["LMFAO", "LMAO"],
+    "transcript": "um so i got a boneless fucking violin from temu now are you dead ass you just break it bro are you dead ass bro are you for real it didn't you twist one thing and you broke it cause it's loose bro I was trying to tighten it bro",
+    "notes": "Instant accidental breakage of a Temu violin with immediate disbelief."
+  },
+  {
+    "id": "jason_spinning_chair_crash",
+    "vod_id": "2943651861",
+    "streamer": "JasonTheWeen",
+    "preset": "funniest",
+    "expected_pass": true,
+    "chat_zscore": 13.5,
+    "top_emotes": ["LUL", "LMFAO", "LMAO"],
+    "transcript": "Alright. Try like that. Okay, stick your legs all the way out. Alright. I'm gonna spin you like this. Oh shit! Oh shit! Oh shit! Ah! You good? Oh my god, dude. Yeah, bro, I don't really like that chair. I'm going to rate it a 1 out of 10.",
+    "notes": "Physical spinning chair wipeout with loud reaction and comedic 1/10 review."
+  },
+  {
+    "id": "ronaldo_height_surgery",
+    "vod_id": "2942578507",
+    "streamer": "StableRonaldo",
+    "preset": "funniest",
+    "expected_pass": true,
+    "chat_zscore": 44.5,
+    "top_emotes": ["LMFAO", "LMAO", "LUL"],
+    "transcript": "said they said to get rid of my nose. What's wrong with your nose? I have a big nose. What if I fix my whole face? Wouldn't it be more beneficial for you to just get the height surgery? I'm hanging up the phone. I'm already tall bro I don't need that I deadass don't need that.",
+    "notes": "Ruthless roast from chat/friend leading to hanging up the phone."
+  },
+  {
+    "id": "caedrel_wasted_e",
+    "vod_id": "2928456534",
+    "streamer": "Caedrel",
+    "preset": "rage_fails",
+    "expected_pass": true,
+    "chat_zscore": 18.0,
+    "top_emotes": ["KEKW", "ICANT", "LULW"],
+    "transcript": "I just wasted my E like a pig and did zero damage! My teammates are actually trolling me right now, I cannot believe what I am watching.",
+    "notes": "Self-deprecating League fail + frustration."
+  },
+  {
+    "id": "tarik_quiet_lobby_dud",
+    "vod_id": "2943572196",
+    "streamer": "tarik",
+    "preset": "funniest",
+    "expected_pass": false,
+    "chat_zscore": 1.8,
+    "top_emotes": ["W"],
+    "transcript": "Alright, buying vandal, dropping you a ghost, let's play slow mid this round.",
+    "notes": "Generic buy-phase comm; must NOT pass quality gate."
+  },
+  {
+    "id": "generic_offscreen_chat_dud",
+    "vod_id": "2943651861",
+    "streamer": "JasonTheWeen",
+    "preset": "funniest",
+    "expected_pass": false,
+    "chat_zscore": 8.0,
+    "top_emotes": ["W", "L"],
+    "transcript": "Thank you for the five gifted subs, shoutout to Mike, appreciate the love, let me read this donation real quick.",
+    "notes": "Sub/donation reading without standalone comedic payoff; must NOT pass quality gate."
+  },
+  {
+    "id": "silent_afk_brb_dud",
+    "vod_id": "2942578507",
+    "streamer": "StableRonaldo",
+    "preset": "funniest",
+    "expected_pass": false,
+    "chat_zscore": 3.2,
+    "top_emotes": ["WHAT"],
+    "transcript": "",
+    "notes": "No speech and generic chat spam; must be filtered out."
+  }
+]

@@ -3,6 +3,7 @@ Pydantic data models for the TwitchVision clipping pipeline.
 """
 from enum import Enum
 from typing import List, Optional
+
 from pydantic import BaseModel, Field
 
 
@@ -113,6 +114,9 @@ class RankedClip(BaseModel):
     audio_score: float = Field(default=0.0, ge=0.0, le=10.0)
     virality_score: float = Field(default=0.0, ge=0.0, le=10.0)
     standalone_approved: bool = True
+    is_passive_react: bool = False
+    streamer_active_ratio: float = 1.0
+    wide_action: bool = False
     hook_caption: str = ""
     funny_moment_timestamp: Optional[str] = None
     visual_description: str = ""

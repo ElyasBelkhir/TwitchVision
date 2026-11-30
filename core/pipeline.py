@@ -18,6 +18,7 @@ from core.ingest import (
     download_chat_only,
     extract_audio_mp3,
     extract_hls_segment,
+    fetch_channel_emotes,
     fetch_vod_metadata,
 )
 from core.models import (
@@ -49,7 +50,14 @@ def _emit(cb: Optional[ProgressCallback], stage: str, percent: int, message: str
         cb(PipelineProgress(stage=stage, percent=percent, message=message))
 
 
-def _passes_quality_gate(clip: RankedClip, min_score: float, min_confidence: float) -> bool:
+def _passes_quality_gate(
+    clip: RankedClip,
+    min_score: float,
+    min_confidence: float,
+    allow_passive_react: bool = False,
+) -> bool:
+    if clip.is_passive_react and not allow_passive_react:
+        return False
     return (
         clip.standalone_approved
         and clip.overall_score >= min_score
@@ -98,8 +106,12 @@ def run_clipping_pipeline(
                 vod_duration=meta.duration_seconds,
             )
             _emit(progress_cb, "hype", 25, "Analyzing Twitch chat emotes and velocity spikes...")
+            extra_emotes = fetch_channel_emotes(meta.channel) if meta.channel else None
             messages, hype_moments = analyze_chat_hype(
-                chat_path, meta.duration_seconds, preset=preset.value
+                chat_path,
+                meta.duration_seconds,
+                preset=preset.value,
+                extra_comedy_emotes=extra_emotes,
             )
         except VodAccessError:
             if not is_freeform:
@@ -192,13 +204,22 @@ def run_clipping_pipeline(
                 ai_mode=ai_mode,
             )
 
+        allow_passive = any(
+            kw in custom_prompt.lower() for kw in ("react", "video", "watch", "sketch")
+        )
         evaluated_all.extend(_verify_batch(batch1))
-        passing = [c for c in evaluated_all if _passes_quality_gate(c, min_score, min_confidence)]
+        passing = [
+            c for c in evaluated_all
+            if _passes_quality_gate(c, min_score, min_confidence, allow_passive_react=allow_passive)
+        ]
 
         if len(passing) < max_clips and batch2:
             _emit(progress_cb, "verify", 78, "Expanding search to secondary candidates to meet quality gate...")
             evaluated_all.extend(_verify_batch(batch2[: settings.MAX_MULTIMODAL_CANDIDATES]))
-            passing = [c for c in evaluated_all if _passes_quality_gate(c, min_score, min_confidence)]
+            passing = [
+                c for c in evaluated_all
+                if _passes_quality_gate(c, min_score, min_confidence, allow_passive_react=allow_passive)
+            ]
 
         passing.sort(
             key=lambda c: (c.overall_score * 0.6 + c.intent_match_score * 0.4),

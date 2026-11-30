@@ -318,3 +318,56 @@ def extract_audio_mp3(
     if result.returncode != 0:
         raise RuntimeError(f"FFmpeg audio extraction failed: {result.stderr[-500:]}")
     return output_path
+
+
+def fetch_channel_emotes(channel_login: str) -> set[str]:
+    """
+    Fetch public 7TV and BTTV channel emotes for a Twitch login (lowercase names).
+    Uses a short 3s timeout and never raises on network or API failure.
+    """
+    login = (channel_login or "").strip().lower()
+    if not login:
+        return set()
+
+    emotes: set[str] = set()
+    try:
+        with httpx.Client(timeout=3.0) as client:
+            gql_resp = client.post(
+                "https://gql.twitch.tv/gql",
+                headers={"Client-ID": TWITCH_PUBLIC_CLIENT_ID},
+                json={
+                    "query": "query ($login: String!) { user(login: $login) { id } }",
+                    "variables": {"login": login},
+                },
+            )
+            if gql_resp.status_code != 200:
+                return set()
+            user_id = ((gql_resp.json().get("data") or {}).get("user") or {}).get("id")
+            if not user_id:
+                return set()
+
+            try:
+                stv_resp = client.get(f"https://7tv.io/v3/users/twitch/{user_id}")
+                if stv_resp.status_code == 200:
+                    emote_set = (stv_resp.json().get("emote_set") or {}).get("emotes") or []
+                    for emote in emote_set:
+                        name = (emote.get("name") or "").strip().lower()
+                        if name:
+                            emotes.add(name)
+            except Exception:
+                pass
+
+            try:
+                bttv_resp = client.get(f"https://api.betterttv.net/3/cached/users/twitch/{user_id}")
+                if bttv_resp.status_code == 200:
+                    bttv_data = bttv_resp.json() or {}
+                    for emote in (bttv_data.get("channelEmotes") or []) + (bttv_data.get("sharedEmotes") or []):
+                        code = (emote.get("code") or "").strip().lower()
+                        if code:
+                            emotes.add(code)
+            except Exception:
+                pass
+    except Exception:
+        return set()
+
+    return emotes

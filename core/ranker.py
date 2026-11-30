@@ -8,7 +8,7 @@ Uses the official `google-genai` SDK with:
 """
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from google import genai
 from google.genai import types
@@ -22,6 +22,7 @@ from core.models import (
     PromptPreset,
     RankedClip,
     TranscriptSegment,
+    TranscriptWord,
     WebcamQuadrant,
     WebcamRegion,
 )
@@ -66,6 +67,9 @@ class _SingleClipEvalSchema(BaseModel):
     audio_score: float = Field(ge=0.0, le=10.0)
     virality_score: float = Field(ge=0.0, le=10.0)
     standalone_approved: bool
+    is_passive_react: bool = False
+    streamer_active_ratio: float = Field(default=1.0, ge=0.0, le=1.0)
+    wide_action: bool = False
     trim_start_offset_sec: float = Field(ge=0.0)
     trim_end_offset_sec: float = Field(ge=0.0)
     hook_caption: str = ""
@@ -241,6 +245,54 @@ def _generate_with_fallback(
     raise last_err
 
 
+def _format_rel_ts(rel_sec: float) -> str:
+    rel = max(0.0, rel_sec)
+    tenths = round(rel * 10)
+    mins, rem_tenths = divmod(tenths, 600)
+    secs = rem_tenths / 10.0
+    return f"[{mins:02d}:{secs:04.1f}]"
+
+
+def snap_trim_to_words(
+    words: List[TranscriptWord],
+    abs_start: float,
+    abs_end: float,
+    min_dur: float = 14.0,
+    max_dur: float = 45.0,
+) -> Tuple[float, float]:
+    """Snap trim boundaries to nearby Whisper word edges to prevent mid-word cuts."""
+    new_start = abs_start
+    new_end = abs_end
+
+    if words:
+        # Snap start: first check if abs_start falls mid-word, else nearest word start within 1.5s
+        containing_start = [w for w in words if w.start <= abs_start <= w.end]
+        if containing_start:
+            new_start = max(0.0, containing_start[0].start - 0.25)
+        else:
+            nearby_start = [w for w in words if abs(w.start - abs_start) <= 1.5]
+            if nearby_start:
+                closest = min(nearby_start, key=lambda w: abs(w.start - abs_start))
+                new_start = max(0.0, closest.start - 0.25)
+
+        # Snap end: first check if abs_end falls mid-word, else nearest word end within 1.5s
+        containing_end = [w for w in words if w.start <= abs_end <= w.end]
+        if containing_end:
+            new_end = containing_end[-1].end + 0.45
+        else:
+            nearby_end = [w for w in words if abs(w.end - abs_end) <= 1.5]
+            if nearby_end:
+                closest = min(nearby_end, key=lambda w: abs(w.end - abs_end))
+                new_end = closest.end + 0.45
+
+    if new_end - new_start < min_dur:
+        new_end = new_start + min_dur
+    elif new_end - new_start > max_dur:
+        new_end = new_start + max_dur
+
+    return new_start, new_end
+
+
 def _verify_single_candidate(
     cand: CandidateWindow,
     intent: str,
@@ -266,6 +318,14 @@ def _verify_single_candidate(
 
         cand_dur = cand.end_time - cand.start_time
         speech_ctx = (cand.transcript_text or "").strip()[:500] or "(no speech detected)"
+        if cand.words:
+            word_lines = "\n".join(
+                f"{_format_rel_ts(w.start - cand.start_time)} {w.word}" for w in cand.words
+            )
+            word_ctx = f"\n- Word timestamps (relative):\n{word_lines}"
+        else:
+            word_ctx = ""
+
         prompt = f"""You are a ruthless TikTok/Shorts clip judge evaluating THIS SINGLE video clip.
 
 USER INTENT:
@@ -274,14 +334,16 @@ USER INTENT:
 CLIP CONTEXT:
 - Duration: {cand_dur:.1f}s
 - Detection signal: {cand.reason or 'hype spike'}
-- Speech transcript: "{speech_ctx}"
+- Speech transcript: "{speech_ctx}"{word_ctx}
 
 TASK:
 Watch and listen to this clip carefully.
 1. Reject if the excitement is off-screen, context-dependent, boring, or misses the user's intent (`standalone_approved=false`).
-2. Provide `trim_start_offset_sec` and `trim_end_offset_sec` (0 to {cand_dur:.1f}s) for a tight 15-35s vertical clip starting right on the hook.
-3. Identify where the streamer's webcam is located (`webcam_quadrant` + normalized 0..1 `webcam_x`, `webcam_y`, `webcam_w`, `webcam_h` if visible, else `none`).
-4. Provide a punchy 3-6 word `hook_caption` and concrete `proof_of_humor` / `hook_strength` that strictly describe ONLY what happens in this video.
+2. Provide `trim_start_offset_sec` and `trim_end_offset_sec` (0 to {cand_dur:.1f}s) for a tight 15-35s vertical clip starting right on the hook, aligned to the word timestamps above so no words are cut mid-syllable.
+3. Set `is_passive_react=true` if the clip is mostly unedited third-party video/TV without active streamer commentary or laughter (unless the user prompt asks for reacts/videos), and estimate `streamer_active_ratio` (0.0 to 1.0).
+4. Set `wide_action=true` if full-room physical action needs the whole 16:9 width preserved.
+5. Identify where the streamer's webcam is located (`webcam_quadrant` + normalized 0..1 `webcam_x`, `webcam_y`, `webcam_w`, `webcam_h` if visible, else `none`).
+6. Provide a punchy 3-6 word `hook_caption` and concrete `proof_of_humor` / `hook_strength` that strictly describe ONLY what happens in this video.
 """
 
         config_kwargs = {
@@ -309,6 +371,9 @@ Watch and listen to this clip carefully.
 
         abs_start = cand.start_time + t_start
         abs_end = cand.start_time + t_end
+        abs_start, abs_end = snap_trim_to_words(cand.words, abs_start, abs_end)
+        abs_start = max(cand.start_time, abs_start)
+        abs_end = min(cand.end_time, max(abs_start + 1.0, abs_end))
         clip_words = [
             w for w in cand.words if abs_start - 0.1 <= w.start <= abs_end + 0.1
         ]
@@ -324,6 +389,9 @@ Watch and listen to this clip carefully.
             audio_score=item.audio_score,
             virality_score=item.virality_score,
             standalone_approved=item.standalone_approved,
+            is_passive_react=item.is_passive_react,
+            streamer_active_ratio=item.streamer_active_ratio,
+            wide_action=item.wide_action,
             hook_caption=item.hook_caption,
             funny_moment_timestamp=item.funny_moment_timestamp,
             visual_description=item.visual_description,
@@ -385,6 +453,34 @@ def verify_and_rank_clips(
     for res in results:
         if res is not None:
             ranked.append(res)
+
+    pro_model = getattr(settings, "GEMINI_PRO_MODEL", None)
+    if ai_mode == AIMode.STANDARD and pro_model and pro_model != model_name:
+        borderline = sorted(
+            [r for r in ranked if 5.5 <= r.overall_score < 7.5 and not r.is_passive_react],
+            key=lambda r: r.overall_score,
+            reverse=True,
+        )[:2]
+        if borderline:
+            cand_by_id = {c.candidate_id: c for c in candidates}
+            esc_cands = [
+                cand_by_id[r.candidate_id] for r in borderline if r.candidate_id in cand_by_id
+            ]
+            if esc_cands:
+                with ThreadPoolExecutor(max_workers=len(esc_cands)) as pool:
+                    esc_results = list(
+                        pool.map(
+                            lambda c: _verify_single_candidate(
+                                c,
+                                intent=intent,
+                                model_name=pro_model,
+                                api_key=settings.GEMINI_API_KEY,
+                            ),
+                            esc_cands,
+                        )
+                    )
+                replaced = {r.candidate_id: r for r in esc_results if r is not None}
+                ranked = [replaced.get(r.candidate_id, r) for r in ranked]
 
     ranked.sort(
         key=lambda c: (

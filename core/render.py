@@ -97,10 +97,20 @@ def _resolve_webcam_crop(
         return None
 
     if all(v is not None for v in (webcam.x, webcam.y, webcam.w, webcam.h)):
-        cw = max(160, int(webcam.w * width))
-        ch = max(120, int(webcam.h * height))
-        cx = max(0, min(width - cw, int(webcam.x * width)))
-        cy = max(0, min(height - ch, int(webcam.y * height)))
+        # Expand detected bounding box by +12% safety padding (6% on each side)
+        pad_x = webcam.w * 0.06
+        pad_y = webcam.h * 0.06
+        nx1 = max(0.0, webcam.x - pad_x)
+        ny1 = max(0.0, webcam.y - pad_y)
+        nx2 = min(1.0, webcam.x + webcam.w + pad_x)
+        ny2 = min(1.0, webcam.y + webcam.h + pad_y)
+
+        cx = max(0, int(nx1 * width))
+        cy = max(0, int(ny1 * height))
+        cw = min(width, max(160, int((nx2 - nx1) * width)))
+        ch = min(height, max(120, int((ny2 - ny1) * height)))
+        cx = max(0, min(width - cw, cx))
+        cy = max(0, min(height - ch, cy))
         return cw, ch, cx, cy
 
     # Standard corner webcam heuristic (~22% width, ~28% height of 16:9 canvas)
@@ -123,6 +133,7 @@ def build_video_filter(
     webcam: WebcamRegion,
     ass_path: Optional[Path] = None,
     watermark_text: Optional[str] = None,
+    wide_action: bool = False,
 ) -> str:
     """
     Build FFmpeg filter_complex string producing 1080x1920 vertical video.
@@ -132,7 +143,15 @@ def build_video_filter(
     out_h = settings.OUTPUT_HEIGHT
     cam_box = _resolve_webcam_crop(webcam, width, height)
 
-    if cam_box and webcam.quadrant != WebcamQuadrant.CENTER_CAM:
+    if wide_action:
+        chain = (
+            f"[0:v]split=2[vbg][vfg];"
+            f"[vbg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
+            f"crop={out_w}:{out_h},boxblur=20:5[bg];"
+            f"[vfg]scale={out_w}:-2[fg];"
+            f"[bg][fg]overlay=(W-w)/2:(H-h)/2[vbase]"
+        )
+    elif cam_box and webcam.quadrant != WebcamQuadrant.CENTER_CAM:
         cw, ch, cx, cy = cam_box
         cam_h = 672  # 35% of 1920
         game_h = out_h - cam_h  # 1248 (65%)
@@ -181,6 +200,54 @@ def build_video_filter(
     return chain
 
 
+def verify_rendered_clip(mp4_path: Path) -> dict:
+    """Verify rendered clip via ffprobe (1080x1920 video, audio stream, >=5s, >10KB)."""
+    if not mp4_path.exists():
+        raise RuntimeError(f"Rendered clip not found: {mp4_path}")
+
+    file_size_bytes = mp4_path.stat().st_size
+    if file_size_bytes <= 10_240:
+        raise RuntimeError(f"Rendered clip too small ({file_size_bytes} bytes): {mp4_path}")
+
+    cmd = [
+        "ffprobe", "-v", "error",
+        "-show_streams", "-show_format",
+        "-of", "json",
+        str(mp4_path),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    if res.returncode != 0:
+        raise RuntimeError(f"ffprobe failed on {mp4_path}: {res.stderr.strip()}")
+
+    data = json.loads(res.stdout)
+    streams = data.get("streams", [])
+    video_streams = [s for s in streams if s.get("codec_type") == "video"]
+    audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
+
+    if not video_streams:
+        raise RuntimeError(f"No video stream found in {mp4_path}")
+    if not audio_streams:
+        raise RuntimeError(f"No audio stream found in {mp4_path}")
+
+    v_stream = video_streams[0]
+    width = int(v_stream.get("width", 0))
+    height = int(v_stream.get("height", 0))
+    if (width, height) != (1080, 1920):
+        raise RuntimeError(f"Expected 1080x1920 video stream, got {width}x{height} in {mp4_path}")
+
+    duration = float(data.get("format", {}).get("duration") or v_stream.get("duration") or 0.0)
+    if duration < 5.0:
+        raise RuntimeError(f"Rendered clip duration {duration:.2f}s < 5.0s in {mp4_path}")
+
+    return {
+        "width": width,
+        "height": height,
+        "has_audio": True,
+        "duration": duration,
+        "file_size_bytes": file_size_bytes,
+    }
+
+
 def render_vertical_clip(
     source_video_path: Path,
     output_path: Path,
@@ -188,6 +255,7 @@ def render_vertical_clip(
     start_offset_in_source: float = 0.0,
     watermark_text: Optional[str] = None,
     enable_captions: bool = True,
+    wide_action: Optional[bool] = None,
 ) -> Tuple[Path, Optional[Path]]:
     """
     Render vertical 1080x1920 clip + JPEG thumbnail from a source segment.
@@ -208,12 +276,16 @@ def render_vertical_clip(
             output_path=ass_candidate,
         )
 
+    use_wide_action = (
+        wide_action if wide_action is not None else bool(getattr(clip, "wide_action", False))
+    )
     filter_complex = build_video_filter(
         width=width,
         height=height,
         webcam=clip.webcam,
         ass_path=ass_path,
         watermark_text=watermark_text,
+        wide_action=use_wide_action,
     )
 
     cmd = [
@@ -252,4 +324,5 @@ def render_vertical_clip(
         str(thumb_path),
     ]
     thumb_res = subprocess.run(thumb_cmd, capture_output=True, text=True, timeout=30)
+    verify_rendered_clip(output_path)
     return output_path, (thumb_path if thumb_res.returncode == 0 and thumb_path.exists() else None)
