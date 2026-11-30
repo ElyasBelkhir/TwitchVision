@@ -247,7 +247,7 @@ test("Studio: 1-click Top Channel triggers preview and clickable HypeTimeline", 
   await expect(page.getByText("tarik LIVE", { exact: true })).toBeVisible();
 
   // HypeTimeline spike bars render; clicking recipe chip populates custom prompt
-  await expect(page.getByText(/Hype timeline/i)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Hype timeline" })).toBeVisible();
   await expect(page.getByText("KEKW", { exact: true }).first()).toBeVisible();
   await page.getByRole("button", { name: "Drama & Friend Lore" }).click();
   await expect(page.getByText("Using custom prompt below")).toBeVisible();
@@ -282,8 +282,8 @@ test("Clips: filter by VOD, sort by duration, and toggle transcript", async ({ p
 
   await page.goto("/clips");
 
-  await expect(page.getByText("INSANE 1v5 CLUTCH")).toBeVisible();
-  await expect(page.getByText("INSTANT KARMA FAIL")).toBeVisible();
+  await expect(page.getByText("INSANE 1v5 CLUTCH").first()).toBeVisible();
+  await expect(page.getByText("INSTANT KARMA FAIL").first()).toBeVisible();
 
   // Toggle transcript on first clip
   await page.getByRole("button", { name: /Show Transcript/i }).first().click();
@@ -291,7 +291,7 @@ test("Clips: filter by VOD, sort by duration, and toggle transcript", async ({ p
 
   // Filter by vod_beta
   await page.locator("select").first().selectOption("vod_beta");
-  await expect(page.getByText("INSTANT KARMA FAIL")).toBeVisible();
+  await expect(page.getByText("INSTANT KARMA FAIL").first()).toBeVisible();
   await expect(page.getByText("INSANE 1v5 CLUTCH")).not.toBeVisible();
 });
 
