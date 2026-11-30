@@ -11,6 +11,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY core ./core
 COPY api ./api
+COPY workers ./workers
 COPY pyproject.toml .
 
 ENV PYTHONUNBUFFERED=1
