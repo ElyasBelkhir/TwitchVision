@@ -3,3 +3,5 @@ node_modules/
 out/
 .env*.local
 npm-debug.log*
+.vercel
+.env*

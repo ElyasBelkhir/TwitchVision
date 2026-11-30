@@ -41,6 +41,7 @@ def create_app() -> FastAPI:
     @app.get("/health")
     async def health():
         from sqlalchemy import text
+
         from api.db import AsyncSessionLocal
 
         async with AsyncSessionLocal() as db:

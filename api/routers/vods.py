@@ -50,7 +50,7 @@ async def preview_vod(
     try:
         vod_id = extract_vod_id(body.vod_url)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
     res = await db.execute(select(VodCache).where(VodCache.vod_id == vod_id))
     cached = res.scalar_one_or_none()
@@ -82,9 +82,9 @@ async def preview_vod(
             )
             _, moments = analyze_chat_hype(chat_path, meta.duration_seconds)
     except VodAccessError as e:
-        raise HTTPException(status_code=403, detail=str(e))
+        raise HTTPException(status_code=403, detail=str(e)) from e
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Failed to inspect VOD: {e}")
+        raise HTTPException(status_code=502, detail=f"Failed to inspect VOD: {e}") from e
 
     top_moments = moments[:20]
     cache_row = VodCache(

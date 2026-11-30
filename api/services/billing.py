@@ -4,7 +4,7 @@ Stripe Billing Service:
 - One-time Top-Up Packs (80 credits / 250 credits)
 - Idempotent webhook handling for checkout.session.completed & invoice.paid
 """
-from typing import Dict, Optional, Tuple
+from typing import Dict, Tuple
 
 import stripe
 from sqlalchemy import select

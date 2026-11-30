@@ -30,7 +30,7 @@ async def start_checkout(body: CheckoutRequest, user: User = Depends(get_current
     try:
         url = create_checkout_session(user, body.product_key)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     return {"checkout_url": url}
 
 
@@ -80,5 +80,5 @@ async def stripe_webhook(
     try:
         result = await handle_stripe_webhook(db, payload, stripe_signature)
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Webhook error: {e}")
+        raise HTTPException(status_code=400, detail=f"Webhook error: {e}") from e
     return {"status": result}

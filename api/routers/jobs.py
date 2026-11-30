@@ -77,7 +77,7 @@ async def create_job(
         vod_id = extract_vod_id(body.vod_url)
         vod_url = normalize_vod_url(vod_id)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
     try:
         validate_tier_limits(
@@ -87,7 +87,7 @@ async def create_job(
             ai_mode=body.ai_mode,
         )
     except TierLimitExceededError as e:
-        raise HTTPException(status_code=403, detail=str(e))
+        raise HTTPException(status_code=403, detail=str(e)) from e
 
     cache_res = await db.execute(select(VodCache).where(VodCache.vod_id == vod_id))
     cached = cache_res.scalar_one_or_none()
@@ -137,7 +137,7 @@ async def create_job(
         except InsufficientCreditsError as e:
             await db.delete(job)
             await db.commit()
-            raise HTTPException(status_code=402, detail=str(e))
+            raise HTTPException(status_code=402, detail=str(e)) from e
 
     background_tasks.add_task(_dispatch_worker, job.id)
     return JobResponse(

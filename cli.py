@@ -4,6 +4,7 @@ Updated TwitchVision CLI using the cost-optimized core/ pipeline.
 """
 import argparse
 from pathlib import Path
+
 from dotenv import load_dotenv
 
 from core.models import AIMode, PipelineProgress, PromptPreset, ScanMode
