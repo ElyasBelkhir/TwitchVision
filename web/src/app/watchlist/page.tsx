@@ -70,7 +70,7 @@ export default function WatchlistPage() {
   }
 
   return (
-    <div className="min-h-screen bg-zinc-950">
+    <div className="min-h-screen bg-bg lg:pl-[228px]">
       <Navbar user={user} onSignOut={() => setUser(null)} />
 
       <main className="mx-auto max-w-4xl px-4 py-8 space-y-6">

@@ -4,9 +4,9 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
+  ArrowRight,
   Bookmark,
   CheckCircle2,
-  Clock,
   Coins,
   ExternalLink,
   Loader2,
@@ -65,11 +65,17 @@ const DEFAULT_RECIPES: ClipRecipe[] = [
   },
 ];
 
-const PRESETS: { id: PromptPreset; label: string; desc: string }[] = [
-  { id: "funniest", label: "Funniest Moments", desc: "Comedic timing, fails & laughs" },
-  { id: "hype_plays", label: "Hype & Clutches", desc: "Insane skill & peak reactions" },
-  { id: "rage_fails", label: "Rage & Salt", desc: "Desk slams & instant karma" },
-  { id: "stories_takes", label: "Stories & Hot Takes", desc: "Memorable quotes & rants" },
+const PRESETS: { id: PromptPreset; label: string }[] = [
+  { id: "funniest", label: "Funniest moments" },
+  { id: "hype_plays", label: "Hype & clutches" },
+  { id: "rage_fails", label: "Rage & salt" },
+  { id: "stories_takes", label: "Stories & hot takes" },
+];
+
+const CLIP_LENGTHS: { id: ClipLengthRange; label: string }[] = [
+  { id: "15-30", label: "15–30s" },
+  { id: "30-60", label: "30–60s" },
+  { id: "60-90", label: "60–90s" },
 ];
 
 const PIPELINE_STAGES = [
@@ -105,8 +111,9 @@ export default function StudioPage() {
   const [vodUrl, setVodUrl] = useState("");
   const [preset, setPreset] = useState<PromptPreset>("funniest");
   const [customPrompt, setCustomPrompt] = useState("");
+  const [showCustomInput, setShowCustomInput] = useState(false);
   const [aiMode, setAiMode] = useState<AIMode>("standard");
-  const [scanMode, setScanMode] = useState<ScanMode>("preset_hype");
+  const [scanMode] = useState<ScanMode>("preset_hype");
   const [maxClips, setMaxClips] = useState(3);
   const [targetDurationRange, setTargetDurationRange] = useState<ClipLengthRange>("30-60");
   const [enableCaptions, setEnableCaptions] = useState(true);
@@ -171,7 +178,6 @@ export default function StudioPage() {
       .finally(() => setAuthChecked(true));
   }, []);
 
-  // Poll active job status until terminal state
   useEffect(() => {
     if (!job || job.status === "completed" || job.status === "failed") return;
     const timer = setInterval(async () => {
@@ -321,16 +327,20 @@ export default function StudioPage() {
   const activeStageIdx = job ? getStageIndex(job.stage, job.status) : 0;
 
   return (
-    <div className="min-h-screen bg-zinc-950">
+    <div className="min-h-screen bg-bg lg:pl-[228px]">
       <Navbar user={user} onSignOut={() => setUser(null)} />
 
-      <main className="mx-auto max-w-5xl px-4 py-8">
-        <div className="mb-8 text-center">
-          <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
-            Turn Long Streams & Videos into Viral Shorts
+      <main className="mx-auto max-w-5xl px-6 py-8 sm:px-10">
+        {/* Hero matching 1 · Import VOD.png */}
+        <div className="mb-8 max-w-2xl">
+          <div className="mb-2 font-mono text-xs font-medium uppercase tracking-wider text-hype">
+            New clip job
+          </div>
+          <h1 className="font-display text-3xl font-extrabold leading-[1.05] tracking-[-0.02em] text-text-primary sm:text-5xl">
+            Find the moments your chat lost it.
           </h1>
-          <p className="mx-auto mt-2 max-w-2xl text-sm text-zinc-400">
-            Free hype scan first. Only spend credits when you generate 1080p vertical clips with smart facecam framing and burned captions.
+          <p className="mt-3 text-sm leading-relaxed text-text-muted sm:text-base">
+            Paste a Twitch or YouTube URL. We read chat velocity, emote spikes, and stream audio, then hand you ranked clips ready for Shorts, TikTok, and Reels.
           </p>
         </div>
 
@@ -343,7 +353,287 @@ export default function StudioPage() {
           />
         ) : (
           <div className="space-y-6">
-            {/* Top Twitch Channels + Search + Categories */}
+            {/* Primary Import & Config Card matching 1 · Import VOD.png */}
+            <form
+              onSubmit={handlePreview}
+              className="rounded-[18px] border border-border-subtle bg-surface p-5 sm:p-6 space-y-5"
+            >
+              <div>
+                <label className="mb-2 block text-[13px] font-medium text-text-secondary">
+                  VOD or video link
+                </label>
+                <div className="flex flex-col gap-3 sm:flex-row">
+                  <input
+                    type="text"
+                    required
+                    placeholder="https://www.twitch.tv/tarik or youtube.com/watch?v=..."
+                    value={vodUrl}
+                    onChange={(e) => setVodUrl(e.target.value)}
+                    className="h-11 flex-1 rounded-[12px] border border-border-strong bg-surface-sunken px-4 font-mono text-sm text-text-primary placeholder-text-muted focus:border-hype focus:outline-none"
+                  />
+                  <select
+                    value={lookbackMinutes ?? ""}
+                    onChange={(e) =>
+                      setLookbackMinutes(e.target.value ? Number(e.target.value) : null)
+                    }
+                    className="h-11 rounded-[12px] border border-border-strong bg-surface-sunken px-3 text-sm text-text-primary"
+                    title="Scan window"
+                  >
+                    <option value="">Full Video / VOD</option>
+                    <option value={30}>Last 30 Mins (Live)</option>
+                    <option value={60}>Last 60 Mins (Live)</option>
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={previewLoading}
+                    className="inline-flex h-11 items-center justify-center gap-2 rounded-[12px] bg-hype px-5 text-sm font-semibold text-bg transition hover:opacity-90 disabled:opacity-50"
+                  >
+                    {previewLoading ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Search className="h-4 w-4" />
+                    )}
+                    <span>Analyze VOD</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {preview && (
+                  <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-text-secondary">
+                    {preview.is_live && (
+                      <span className="flex items-center gap-1 rounded-full bg-red-500/20 px-2 py-0.5 font-mono font-bold uppercase text-red-400">
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-400" />
+                        LIVE
+                      </span>
+                    )}
+                    <span className="font-semibold text-white">{preview.title}</span>
+                    {preview.channel && (
+                      <span className="rounded bg-surface-sunken px-2 py-0.5 font-mono text-text-muted">
+                        @{preview.channel}
+                      </span>
+                    )}
+                    {preview.has_cached_transcript && (
+                      <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">
+                        Transcript Cached (2-credit re-prompt)
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Hype signals + Clip length + AI Tier + Captions */}
+              <div className="grid gap-5 border-t border-border-subtle pt-5 lg:grid-cols-[1.4fr_1fr]">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-medium text-text-secondary">
+                      Hype signals
+                    </span>
+                    {customPrompt.trim() && (
+                      <span className="rounded-full border border-hype/40 bg-hype-tint px-2.5 py-0.5 text-[11px] font-medium text-hype">
+                        Using custom prompt below
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {PRESETS.map((p) => {
+                      const active = !customPrompt.trim() && preset === p.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => setPreset(p.id)}
+                          className={`h-9 rounded-full border px-3.5 text-xs font-medium transition ${
+                            active
+                              ? "border-hype bg-hype-tint text-hype"
+                              : "border-border-strong text-text-secondary hover:text-text-primary"
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomInput(!showCustomInput)}
+                      className={`inline-flex h-9 items-center gap-1 rounded-full border px-3.5 text-xs font-medium transition ${
+                        showCustomInput || customPrompt.trim()
+                          ? "border-hype bg-hype-tint text-hype"
+                          : "border-border-strong text-text-muted hover:text-text-primary"
+                      }`}
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Keywords</span>
+                    </button>
+                  </div>
+
+                  {(showCustomInput || customPrompt.trim() || recipes.length > 0) && (
+                    <div className="space-y-2 pt-1">
+                      {recipes.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="flex items-center gap-1 text-[11px] text-text-muted">
+                            <Bookmark className="h-3 w-3" />
+                            Recipes:
+                          </span>
+                          {recipes.map((r) => (
+                            <div
+                              key={r.id}
+                              className="flex items-center gap-1 rounded-full border border-border-subtle bg-surface-sunken px-2.5 py-0.5 text-[11px] text-text-secondary"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCustomPrompt(r.prompt);
+                                  setTargetDurationRange(r.length);
+                                  setShowCustomInput(true);
+                                }}
+                                className="hover:text-hype"
+                              >
+                                {r.label}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteRecipe(r.id)}
+                                className="text-text-muted hover:text-red-400"
+                                title="Remove recipe"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-2">
+                        <div className="relative flex-1">
+                          <Wand2 className="pointer-events-none absolute left-3 top-3 h-3.5 w-3.5 text-hype" />
+                          <input
+                            type="text"
+                            placeholder='e.g. "Find moments where he talks about Valorant tournaments or laughs uncontrollably"'
+                            value={customPrompt}
+                            onChange={(e) => setCustomPrompt(e.target.value)}
+                            className="h-10 w-full rounded-[10px] border border-border-strong bg-surface-sunken pl-9 pr-3 text-xs text-text-primary placeholder-text-muted focus:border-hype focus:outline-none"
+                          />
+                        </div>
+                        {customPrompt.trim() && (
+                          <button
+                            type="button"
+                            onClick={handleSaveRecipe}
+                            className="inline-flex h-10 items-center gap-1 rounded-[10px] border border-hype/40 bg-hype-tint px-3 text-xs font-semibold text-hype hover:opacity-90"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>Save Recipe</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1.5 block text-[13px] font-medium text-text-secondary">
+                      Clip length
+                    </label>
+                    <div className="grid grid-cols-3 rounded-[10px] bg-surface-sunken p-1">
+                      {CLIP_LENGTHS.map((len) => {
+                        const active = targetDurationRange === len.id;
+                        return (
+                          <button
+                            key={len.id}
+                            type="button"
+                            onClick={() => setTargetDurationRange(len.id)}
+                            className={`h-9 rounded-[8px] font-mono text-xs font-medium transition ${
+                              active
+                                ? "bg-surface-selected text-text-primary"
+                                : "text-text-muted hover:text-text-secondary"
+                            }`}
+                          >
+                            {len.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-[13px] font-medium text-text-secondary">
+                      AI Judge Tier
+                    </label>
+                    <select
+                      value={aiMode}
+                      onChange={(e) => setAiMode(e.target.value as AIMode)}
+                      className="h-11 w-full rounded-[10px] border border-border-strong bg-surface-sunken px-3 text-xs text-text-primary"
+                    >
+                      <option value="standard">Standard (Flash-Lite)</option>
+                      <option value="pro">Pro Judge (+2 credits)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-[13px] font-medium text-text-secondary">
+                      Max Clips
+                    </label>
+                    <select
+                      value={maxClips}
+                      onChange={(e) => setMaxClips(Number(e.target.value))}
+                      className="h-11 w-full rounded-[10px] border border-border-strong bg-surface-sunken px-3 text-xs text-text-primary"
+                    >
+                      <option value={1}>1 Clip</option>
+                      <option value={3}>3 Clips</option>
+                      <option value={5}>5 Clips</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-end">
+                    <label className="flex h-11 w-full cursor-pointer items-center justify-between rounded-[10px] border border-border-strong bg-surface-sunken px-3 text-xs">
+                      <span className="text-text-secondary">Burned Captions</span>
+                      <input
+                        type="checkbox"
+                        checked={enableCaptions}
+                        onChange={(e) => setEnableCaptions(e.target.checked)}
+                        className="h-4 w-4 accent-hype"
+                      />
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              {error && (
+                <div className="rounded-[12px] border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-sm text-red-300">
+                  {error}
+                </div>
+              )}
+
+              <div className="flex flex-col items-center justify-between gap-3 border-t border-border-subtle pt-4 sm:flex-row">
+                <div className="flex items-center gap-2 text-sm text-text-secondary">
+                  <Coins className="h-4 w-4 text-hype" />
+                  <span>
+                    Estimated Cost:{" "}
+                    <strong className="font-mono text-text-primary">
+                      {estimatedCredits} credits
+                    </strong>
+                  </span>
+                  <span className="text-xs text-text-muted">(unused clips auto-refunded)</span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleGenerate}
+                  disabled={jobLoading || !vodUrl.trim()}
+                  className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[12px] border border-hype/50 bg-hype-tint px-6 text-sm font-semibold text-hype transition hover:bg-hype hover:text-bg disabled:opacity-50 sm:w-auto"
+                >
+                  {jobLoading ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Zap className="h-4 w-4" />
+                  )}
+                  <span>Generate Clips</span>
+                </button>
+              </div>
+            </form>
+
+            {/* Discovery Hotbar + Search + Categories */}
             <TopChannelsBar
               channels={channels}
               loading={channelsLoading}
@@ -353,71 +643,7 @@ export default function StudioPage() {
               onSelectVod={handleSelectVodUrl}
             />
 
-            {/* Step 1: VOD URL + Free Scan */}
-            <form
-              onSubmit={handlePreview}
-              className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5"
-            >
-              <label className="mb-2 block text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                1. Paste YouTube Video, Twitch VOD, or Live Stream URL
-              </label>
-              <div className="flex flex-col gap-3 sm:flex-row">
-                <input
-                  type="text"
-                  required
-                  placeholder="https://www.twitch.tv/tarik or youtube.com/watch?v=..."
-                  value={vodUrl}
-                  onChange={(e) => setVodUrl(e.target.value)}
-                  className="flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-3 text-sm text-white placeholder-zinc-500 focus:border-cyan-500 focus:outline-none"
-                />
-                <select
-                  value={lookbackMinutes ?? ""}
-                  onChange={(e) =>
-                    setLookbackMinutes(e.target.value ? Number(e.target.value) : null)
-                  }
-                  className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-3 text-sm text-white"
-                  title="Scan window"
-                >
-                  <option value="">Full Video / VOD</option>
-                  <option value={30}>Last 30 Mins (Live)</option>
-                  <option value={60}>Last 60 Mins (Live)</option>
-                </select>
-                <button
-                  type="submit"
-                  disabled={previewLoading}
-                  className="flex items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800 px-5 py-3 text-sm font-semibold text-white transition hover:bg-zinc-700 disabled:opacity-50"
-                >
-                  {previewLoading ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Search className="h-4 w-4 text-cyan-400" />
-                  )}
-                  <span>Free Hype Scan</span>
-                </button>
-              </div>
-              {preview && (
-                <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-zinc-300">
-                  {preview.is_live && (
-                    <span className="flex items-center gap-1 rounded bg-red-500/20 px-2 py-0.5 font-bold uppercase text-red-400">
-                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-400" />
-                      LIVE
-                    </span>
-                  )}
-                  <span className="font-semibold text-white">{preview.title}</span>
-                  {preview.channel && (
-                    <span className="rounded bg-zinc-800 px-2 py-0.5 text-zinc-300">
-                      @{preview.channel}
-                    </span>
-                  )}
-                  {preview.has_cached_transcript && (
-                    <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-300">
-                      Transcript Cached (2-credit re-prompt!)
-                    </span>
-                  )}
-                </div>
-              )}
-            </form>
-
+            {/* Live Hype Timeline Preview (02-timeline layout) */}
             {preview && (
               <HypeTimeline
                 durationSeconds={preview.duration_seconds}
@@ -428,187 +654,9 @@ export default function StudioPage() {
               />
             )}
 
-            {/* Step 2: Prompt Presets + Freeform + Options */}
-            <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 space-y-5">
-              <div>
-                <label className="mb-2 flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                  <span>2. What clips should the AI look for?</span>
-                  {customPrompt.trim() && (
-                    <span className="rounded bg-cyan-500/20 px-2 py-0.5 text-[10px] font-semibold normal-case text-cyan-300">
-                      Using custom prompt below
-                    </span>
-                  )}
-                </label>
-                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                  {PRESETS.map((p) => {
-                    const active = !customPrompt.trim() && preset === p.id;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => setPreset(p.id)}
-                        className={`rounded-xl border p-3 text-left transition ${
-                          active
-                            ? "border-cyan-500 bg-cyan-500/15 text-white"
-                            : "border-zinc-800 bg-zinc-950/70 text-zinc-300 hover:border-zinc-700"
-                        }`}
-                      >
-                        <div className="text-sm font-semibold">{p.label}</div>
-                        <div className="mt-0.5 text-xs text-zinc-400">{p.desc}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div>
-                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                  <label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                    <Wand2 className="h-3.5 w-3.5 text-cyan-400" />
-                    <span>Optional Custom Freeform Prompt</span>
-                  </label>
-                  {customPrompt.trim() && (
-                    <button
-                      type="button"
-                      onClick={handleSaveRecipe}
-                      className="flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-500/20"
-                    >
-                      <Plus className="h-3 w-3" />
-                      <span>Save Recipe</span>
-                    </button>
-                  )}
-                </div>
-
-                {recipes.length > 0 && (
-                  <div className="mb-2 flex flex-wrap items-center gap-1.5">
-                    <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
-                      <Bookmark className="h-3 w-3" />
-                      Recipes:
-                    </span>
-                    {recipes.map((r) => (
-                      <div
-                        key={r.id}
-                        className="flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-950 px-2.5 py-0.5 text-[11px] text-zinc-300"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCustomPrompt(r.prompt);
-                            setTargetDurationRange(r.length);
-                          }}
-                          className="hover:text-cyan-300"
-                        >
-                          {r.label}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteRecipe(r.id)}
-                          className="text-zinc-500 hover:text-red-400"
-                          title="Remove recipe"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <input
-                  type="text"
-                  placeholder='e.g. "Find moments where he talks about Valorant tournaments or laughs uncontrollably"'
-                  value={customPrompt}
-                  onChange={(e) => setCustomPrompt(e.target.value)}
-                  className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-cyan-500 focus:outline-none"
-                />
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-400">AI Judge Tier</label>
-                  <select
-                    value={aiMode}
-                    onChange={(e) => setAiMode(e.target.value as AIMode)}
-                    className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-                  >
-                    <option value="standard">Standard (Flash-Lite)</option>
-                    <option value="pro">Pro Judge (+2 credits)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-400">Max Clips</label>
-                  <select
-                    value={maxClips}
-                    onChange={(e) => setMaxClips(Number(e.target.value))}
-                    className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-                  >
-                    <option value={1}>1 Clip</option>
-                    <option value={3}>3 Clips</option>
-                    <option value={5}>5 Clips</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-zinc-400">Clip Length</label>
-                  <select
-                    value={targetDurationRange}
-                    onChange={(e) => setTargetDurationRange(e.target.value as ClipLengthRange)}
-                    className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-white"
-                  >
-                    <option value="15-30">15–30s (Punchy)</option>
-                    <option value="30-60">30–60s (Balanced)</option>
-                    <option value="60-90">60–90s (Story / Podcast)</option>
-                  </select>
-                </div>
-
-                <div className="flex items-end">
-                  <label className="flex w-full cursor-pointer items-center justify-between rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm">
-                    <span className="text-zinc-200">Burned Captions</span>
-                    <input
-                      type="checkbox"
-                      checked={enableCaptions}
-                      onChange={(e) => setEnableCaptions(e.target.checked)}
-                      className="h-4 w-4 accent-cyan-500"
-                    />
-                  </label>
-                </div>
-              </div>
-
-              {error && (
-                <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-sm text-red-300">
-                  {error}
-                </div>
-              )}
-
-              <div className="flex flex-col items-center justify-between gap-3 border-t border-zinc-800 pt-4 sm:flex-row">
-                <div className="flex items-center gap-2 text-sm text-zinc-300">
-                  <Coins className="h-4 w-4 text-cyan-400" />
-                  <span>
-                    Estimated Cost:{" "}
-                    <strong className="text-white">{estimatedCredits} credits</strong>
-                  </span>
-                  <span className="text-xs text-zinc-500">(unused clips auto-refunded)</span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleGenerate}
-                  disabled={jobLoading || !vodUrl.trim()}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-600 px-6 py-3 text-sm font-semibold text-white transition hover:bg-cyan-500 disabled:opacity-50 sm:w-auto"
-                >
-                  {jobLoading ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Zap className="h-4 w-4" />
-                  )}
-                  <span>Generate Clips</span>
-                </button>
-              </div>
-            </div>
-
             {/* Active Job Progress Card with 5-Stage Stepper */}
             {job && (
-              <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
+              <div className="rounded-[18px] border border-border-subtle bg-surface p-5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     {job.status === "completed" ? (
@@ -616,22 +664,24 @@ export default function StudioPage() {
                     ) : job.status === "failed" ? (
                       <AlertCircle className="h-5 w-5 text-red-400" />
                     ) : (
-                      <Loader2 className="h-5 w-5 animate-spin text-cyan-400" />
+                      <Loader2 className="h-5 w-5 animate-spin text-hype" />
                     )}
-                    <span className="font-semibold text-white capitalize">
+                    <span className="font-semibold capitalize text-text-primary">
                       Job {job.status}: {job.stage}
                     </span>
                   </div>
-                  <span className="text-xs text-zinc-400">
+                  <span className="font-mono text-xs text-text-muted">
                     Reserved: {job.credits_reserved} credits ({job.progress_percent}%)
                   </span>
                 </div>
 
-                {/* 5-Stage Stepper */}
                 <div className="mt-4 grid grid-cols-5 gap-2">
                   {PIPELINE_STAGES.map((st, idx) => {
                     const isDone = activeStageIdx > idx || job.status === "completed";
-                    const isActive = activeStageIdx === idx && job.status !== "completed" && job.status !== "failed";
+                    const isActive =
+                      activeStageIdx === idx &&
+                      job.status !== "completed" &&
+                      job.status !== "failed";
                     return (
                       <div key={st.id} className="space-y-1.5">
                         <div
@@ -639,8 +689,8 @@ export default function StudioPage() {
                             isDone
                               ? "bg-emerald-500"
                               : isActive
-                                ? "animate-pulse bg-cyan-500"
-                                : "bg-zinc-800"
+                                ? "animate-pulse bg-hype"
+                                : "bg-border-subtle"
                           }`}
                         />
                         <div
@@ -648,8 +698,8 @@ export default function StudioPage() {
                             isDone
                               ? "text-emerald-400"
                               : isActive
-                                ? "text-cyan-300"
-                                : "text-zinc-500"
+                                ? "text-hype"
+                                : "text-text-muted"
                           }`}
                         >
                           {st.label}
@@ -660,7 +710,7 @@ export default function StudioPage() {
                 </div>
 
                 {job.status === "failed" && job.error_message && (
-                  <div className="mt-3 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                  <div className="mt-3 rounded-[10px] border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
                     {job.error_message}
                   </div>
                 )}
@@ -669,7 +719,7 @@ export default function StudioPage() {
                   <div className="mt-4 flex justify-end">
                     <Link
                       href={`/clips?job_id=${job.id}`}
-                      className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500"
+                      className="inline-flex h-10 items-center gap-1.5 rounded-[10px] bg-hype px-4 text-sm font-semibold text-bg hover:opacity-90"
                     >
                       <Sparkles className="h-4 w-4" />
                       <span>View Generated Clips</span>
@@ -679,57 +729,55 @@ export default function StudioPage() {
               </div>
             )}
 
-            {/* Recent Jobs Strip */}
+            {/* Recent Jobs matching 1 · Import VOD.png */}
             {recentJobs.length > 0 && (
-              <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
-                <div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                  <Clock className="h-3.5 w-3.5 text-cyan-400" />
-                  <span>Recent Jobs</span>
+              <div className="rounded-[18px] border border-border-subtle bg-surface p-5">
+                <div className="mb-3 flex items-center justify-between">
+                  <span className="text-sm font-semibold text-text-primary">Recent jobs</span>
+                  <Link href="/clips" className="text-xs font-medium text-hype hover:underline">
+                    View all
+                  </Link>
                 </div>
-                <div className="divide-y divide-zinc-800/70">
+                <div className="space-y-2">
                   {recentJobs.map((rj) => (
                     <div
                       key={rj.id}
-                      className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-border-subtle bg-surface-sunken px-4 py-3 text-xs"
                     >
-                      <div className="flex items-center gap-2.5">
-                        <span
-                          className={`rounded px-2 py-0.5 font-semibold capitalize ${
-                            rj.status === "completed"
-                              ? "bg-emerald-500/15 text-emerald-300"
-                              : rj.status === "failed"
-                                ? "bg-red-500/15 text-red-300"
-                                : "bg-cyan-500/15 text-cyan-300"
-                          }`}
-                        >
-                          {rj.status}
-                        </span>
-                        <span className="font-medium text-zinc-200">{rj.preset}</span>
-                        <span className="text-zinc-500">{rj.stage}</span>
-                      </div>
                       <div className="flex items-center gap-3">
-                        <span className="text-zinc-400">{rj.progress_percent}%</span>
-                        {rj.status === "completed" ? (
-                          <Link
-                            href={`/clips?job_id=${rj.id}`}
-                            className="flex items-center gap-1 font-semibold text-cyan-400 hover:text-cyan-300"
-                          >
-                            <span>View Clips</span>
-                            <ExternalLink className="h-3 w-3" />
-                          </Link>
-                        ) : rj.status !== "failed" ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setJob(rj);
-                              localStorage.setItem(ACTIVE_JOB_KEY, rj.id);
-                            }}
-                            className="font-semibold text-cyan-400 hover:text-cyan-300"
-                          >
-                            Track Progress
-                          </button>
-                        ) : null}
+                        <span className="font-mono text-text-muted">{rj.vod_id}</span>
+                        <span className="font-medium text-text-primary capitalize">
+                          {rj.preset.replace("_", " ")}
+                        </span>
+                        <span className="font-mono text-text-muted">
+                          {rj.stage} · {rj.progress_percent}%
+                        </span>
                       </div>
+
+                      {rj.status === "completed" ? (
+                        <Link
+                          href={`/clips?job_id=${rj.id}`}
+                          className="inline-flex items-center gap-1 rounded-[8px] bg-hype px-3 py-1 font-semibold text-bg hover:opacity-90"
+                        >
+                          <span>View Clips</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </Link>
+                      ) : rj.status === "failed" ? (
+                        <span className="rounded-[8px] border border-red-500/30 bg-red-500/10 px-2.5 py-1 font-medium text-red-300">
+                          Failed
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setJob(rj);
+                            localStorage.setItem(ACTIVE_JOB_KEY, rj.id);
+                          }}
+                          className="rounded-[8px] border border-border-strong px-2.5 py-1 font-medium text-hype hover:bg-surface"
+                        >
+                          Track Progress
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
