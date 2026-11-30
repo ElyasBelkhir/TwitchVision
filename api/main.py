@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.db import init_db
-from api.routers import auth, billing, clips, jobs, vods
+from api.routers import auth, billing, clips, jobs, vods, watchlist
 from core.config import get_settings
 
 
@@ -37,6 +37,7 @@ def create_app() -> FastAPI:
     app.include_router(jobs.router)
     app.include_router(clips.router)
     app.include_router(billing.router)
+    app.include_router(watchlist.router)
 
     @app.get("/health")
     async def health():

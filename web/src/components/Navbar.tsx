@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Clapperboard, Coins, Film, Sparkles, LogOut } from "lucide-react";
+import { Clapperboard, Coins, Film, Radio, Sparkles, LogOut } from "lucide-react";
 import { UserProfile, setStoredToken } from "@/lib/api";
 
 interface NavbarProps {
@@ -16,6 +16,7 @@ export function Navbar({ user, onSignOut }: NavbarProps) {
   const navItems = [
     { href: "/", label: "Studio", icon: Sparkles },
     { href: "/clips", label: "Clips", icon: Film },
+    { href: "/watchlist", label: "Auto-Clip", icon: Radio },
     { href: "/billing", label: "Credits & Plans", icon: Coins },
   ];
 

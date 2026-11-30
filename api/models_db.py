@@ -158,7 +158,24 @@ class Clip(Base):
     transcription: Mapped[str] = mapped_column(Text, default="")
     r2_key: Mapped[str] = mapped_column(String(512))
     thumbnail_r2_key: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    caption_style: Mapped[str] = mapped_column(String(32), default="bold_yellow")
     user_feedback: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # +1 / -1
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     job: Mapped["Job"] = relationship(back_populates="clips")
+
+
+class ChannelWatch(Base):
+    __tablename__ = "channel_watches"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    channel_login: Mapped[str] = mapped_column(String(100), index=True)
+    preset: Mapped[str] = mapped_column(String(32), default="funniest")
+    ai_mode: Mapped[str] = mapped_column(String(16), default="standard")
+    max_clips_per_stream: Mapped[int] = mapped_column(Integer, default=3)
+    cooldown_minutes: Mapped[int] = mapped_column(Integer, default=10)
+    discord_webhook_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_clipped_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

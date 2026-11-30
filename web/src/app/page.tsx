@@ -165,13 +165,13 @@ export default function StudioPage() {
               className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5"
             >
               <label className="mb-2 block text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                1. Paste Twitch VOD URL or Live Channel URL
+                1. Paste Twitch VOD, Live Channel, or YouTube URL
               </label>
               <div className="flex flex-col gap-3 sm:flex-row">
                 <input
                   type="text"
                   required
-                  placeholder="https://www.twitch.tv/videos/2943572196 or https://www.twitch.tv/tarik"
+                  placeholder="https://www.twitch.tv/tarik or youtube.com/watch?v=..."
                   value={vodUrl}
                   onChange={(e) => setVodUrl(e.target.value)}
                   className="flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-3 text-sm text-white placeholder-zinc-500 focus:border-violet-500 focus:outline-none"

@@ -1,25 +1,60 @@
 """
 Clips Router:
 - List user's generated clips with presigned Cloudflare R2 URLs
-- Submit thumbs up/down feedback for continuous prompt/signal tuning
+- Submit thumbs up/down feedback
+- Trim & Re-Render clip with custom bounds, hook caption, and caption style (1 credit)
+- Push clip directly to a Discord webhook
 """
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db import get_db
 from api.models_db import Clip, User
 from api.routers.auth import get_current_user
+from api.services.credits import InsufficientCreditsError, reserve_credits
+from api.services.notifications import send_discord_clip_webhook
 from api.services.storage import R2Storage
+from core.config import is_admin_email
+from core.models import CaptionStyle
 
 router = APIRouter(prefix="/v1/clips", tags=["clips"])
 
 
 class FeedbackRequest(BaseModel):
     rating: int  # 1 or -1
+
+
+class RerenderRequest(BaseModel):
+    start_time: float = Field(ge=0.0)
+    end_time: float = Field(gt=0.0)
+    hook_caption: Optional[str] = None
+    caption_style: CaptionStyle = CaptionStyle.BOLD_YELLOW
+    show_hook_banner: bool = False
+
+
+class DiscordPushRequest(BaseModel):
+    webhook_url: str
+
+
+def _dispatch_rerender(
+    clip_id: str,
+    start_time: float,
+    end_time: float,
+    hook_caption: str,
+    caption_style: str,
+    show_hook_banner: bool,
+) -> None:
+    try:
+        import modal
+
+        fn = modal.Function.from_name("twitchvision-worker", "rerender_clip_job")
+        fn.spawn(clip_id, start_time, end_time, hook_caption, caption_style, show_hook_banner)
+    except Exception:
+        pass
 
 
 @router.get("")
@@ -50,6 +85,7 @@ async def list_clips(
             "hook_caption": c.hook_caption,
             "proof_of_humor": c.proof_of_humor,
             "transcription": c.transcription,
+            "caption_style": getattr(c, "caption_style", "bold_yellow"),
             "video_url": storage.presigned_url(c.r2_key),
             "thumbnail_url": storage.presigned_url(c.thumbnail_r2_key) if c.thumbnail_r2_key else None,
             "user_feedback": c.user_feedback,
@@ -74,3 +110,84 @@ async def submit_feedback(
     clip.user_feedback = body.rating
     await db.commit()
     return {"clip_id": clip.id, "user_feedback": clip.user_feedback}
+
+
+@router.post("/{clip_id}/rerender")
+async def rerender_clip(
+    clip_id: str,
+    body: RerenderRequest,
+    background_tasks: BackgroundTasks,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Trim & re-render an existing clip with updated bounds or caption style (1 credit)."""
+    if body.end_time - body.start_time < 5.0 or body.end_time - body.start_time > 60.0:
+        raise HTTPException(status_code=400, detail="Clip duration must be between 5s and 60s")
+
+    res = await db.execute(select(Clip).where(Clip.id == clip_id, Clip.user_id == user.id))
+    clip = res.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    if not is_admin_email(user.email):
+        try:
+            await reserve_credits(
+                session=db,
+                user_id=user.id,
+                amount=1,
+                job_id=clip.job_id,
+                description=f"Trim & re-render clip {clip.id}",
+            )
+        except InsufficientCreditsError as e:
+            raise HTTPException(status_code=402, detail=str(e)) from e
+
+    new_caption = body.hook_caption if body.hook_caption is not None else clip.hook_caption
+    clip.start_time = body.start_time
+    clip.end_time = body.end_time
+    clip.duration_seconds = body.end_time - body.start_time
+    clip.hook_caption = new_caption
+    clip.caption_style = body.caption_style.value
+    await db.commit()
+
+    background_tasks.add_task(
+        _dispatch_rerender,
+        clip.id,
+        body.start_time,
+        body.end_time,
+        new_caption,
+        body.caption_style.value,
+        body.show_hook_banner,
+    )
+    return {"status": "rerendering", "clip_id": clip.id, "caption_style": clip.caption_style}
+
+
+@router.post("/{clip_id}/discord")
+async def push_clip_to_discord(
+    clip_id: str,
+    body: DiscordPushRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Send a clip embed directly to a Discord webhook URL."""
+    if not body.webhook_url.startswith("https://discord.com/api/webhooks/") and not body.webhook_url.startswith("https://discordapp.com/api/webhooks/"):
+        raise HTTPException(status_code=400, detail="Invalid Discord webhook URL")
+
+    res = await db.execute(select(Clip).where(Clip.id == clip_id, Clip.user_id == user.id))
+    clip = res.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+
+    storage = R2Storage()
+    video_url = storage.presigned_url(clip.r2_key)
+    thumb_url = storage.presigned_url(clip.thumbnail_r2_key) if clip.thumbnail_r2_key else None
+    ok = await send_discord_clip_webhook(
+        webhook_url=body.webhook_url,
+        hook_caption=clip.hook_caption or f"Clip #{clip.rank}",
+        score=clip.overall_score,
+        proof=clip.proof_of_humor,
+        video_url=video_url,
+        thumbnail_url=thumb_url,
+    )
+    if not ok:
+        raise HTTPException(status_code=502, detail="Discord webhook delivery failed")
+    return {"status": "sent", "clip_id": clip.id}

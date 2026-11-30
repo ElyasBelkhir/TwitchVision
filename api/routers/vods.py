@@ -14,8 +14,15 @@ from api.db import get_db
 from api.models_db import User, VodCache
 from api.routers.auth import get_current_user
 from api.services.credits import estimate_job_credits
-from core.hype import analyze_chat_hype
-from core.ingest import VodAccessError, download_chat_only, extract_vod_id, fetch_vod_metadata
+from core.hype import analyze_chat_hype, detect_youtube_heatmap_moments
+from core.ingest import (
+    VodAccessError,
+    download_chat_only,
+    extract_vod_id,
+    fetch_vod_metadata,
+    fetch_youtube_heatmap,
+    is_youtube_url,
+)
 from core.models import AIMode, HypeMoment, ScanMode
 
 router = APIRouter(prefix="/v1/vods", tags=["vods"])
@@ -78,22 +85,27 @@ async def preview_vod(
 
     try:
         meta = fetch_vod_metadata(body.vod_url)
-        effective_lookback = body.lookback_minutes or (30 if meta.is_live else None)
-        start_offset = (
-            max(0.0, meta.duration_seconds - effective_lookback * 60.0)
-            if effective_lookback and meta.duration_seconds > 0
-            else 0.0
-        )
-        with tempfile.TemporaryDirectory(prefix="tv_prev_") as tmp:
-            chat_path = download_chat_only(
-                vod_id,
-                Path(tmp),
-                vod_duration=meta.duration_seconds,
-                start_offset_sec=start_offset,
+        if is_youtube_url(body.vod_url) or meta.vod_id.startswith("yt_"):
+            heatmap = fetch_youtube_heatmap(meta.url)
+            moments = detect_youtube_heatmap_moments(heatmap, meta.duration_seconds)
+            effective_lookback = None
+        else:
+            effective_lookback = body.lookback_minutes or (30 if meta.is_live else None)
+            start_offset = (
+                max(0.0, meta.duration_seconds - effective_lookback * 60.0)
+                if effective_lookback and meta.duration_seconds > 0
+                else 0.0
             )
-            _, moments = analyze_chat_hype(chat_path, meta.duration_seconds)
-            if start_offset > 0:
-                moments = [m for m in moments if m.peak_time >= start_offset]
+            with tempfile.TemporaryDirectory(prefix="tv_prev_") as tmp:
+                chat_path = download_chat_only(
+                    vod_id,
+                    Path(tmp),
+                    vod_duration=meta.duration_seconds,
+                    start_offset_sec=start_offset,
+                )
+                _, moments = analyze_chat_hype(chat_path, meta.duration_seconds)
+                if start_offset > 0:
+                    moments = [m for m in moments if m.peak_time >= start_offset]
     except VodAccessError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
     except Exception as e:

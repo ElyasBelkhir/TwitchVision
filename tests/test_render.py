@@ -3,8 +3,9 @@ import json
 import subprocess
 from pathlib import Path
 
-from core.models import RankedClip, TranscriptWord, WebcamQuadrant, WebcamRegion
+from core.models import CaptionStyle, RankedClip, TranscriptWord, WebcamQuadrant, WebcamRegion
 from core.render import (
+    build_video_filter,
     generate_ass_subtitles,
     get_video_dimensions,
     render_vertical_clip,
@@ -115,3 +116,109 @@ def test_render_vertical_wide_action_blurred_pillarbox(tmp_path: Path):
     assert info["has_audio"] is True
     assert info["duration"] >= 5.0
     assert info["file_size_bytes"] > 10_240
+
+
+def test_generate_ass_subtitles_clean_white_and_none(tmp_path: Path):
+    words = [
+        TranscriptWord(word="clean", start=1.0, end=1.4),
+        TranscriptWord(word="white", start=1.5, end=1.9),
+        TranscriptWord(word="subs", start=2.0, end=2.4),
+    ]
+    clean_path = generate_ass_subtitles(
+        words,
+        clip_start=0.0,
+        clip_end=5.0,
+        output_path=tmp_path / "clean.ass",
+        caption_style=CaptionStyle.CLEAN_WHITE,
+    )
+    assert clean_path is not None and clean_path.exists()
+    content = clean_path.read_text(encoding="utf-8")
+    assert "&H00FFFFFF,&H00FFFFFF" in content
+    assert "&H0000FFFF" not in content
+    assert "CLEAN" in content
+
+    none_path = generate_ass_subtitles(
+        words,
+        clip_start=0.0,
+        clip_end=5.0,
+        output_path=tmp_path / "none.ass",
+        caption_style=CaptionStyle.NONE,
+    )
+    assert none_path is None
+    assert not (tmp_path / "none.ass").exists()
+
+
+def test_render_vertical_clean_white_and_hook_banner(tmp_path: Path):
+    src = _make_synthetic_source(tmp_path / "synthetic_hook.mp4", duration=6)
+
+    clip = RankedClip(
+        candidate_id=2,
+        rank=1,
+        start_time=0.0,
+        end_time=5.5,
+        overall_score=9.3,
+        confidence=94.0,
+        hook_caption="NO WAY HE HIT THAT",
+        webcam=WebcamRegion(quadrant=WebcamQuadrant.NONE),
+        words=[
+            TranscriptWord(word="no", start=0.3, end=0.6),
+            TranscriptWord(word="way", start=0.7, end=1.1),
+            TranscriptWord(word="bro", start=1.2, end=1.6),
+        ],
+    )
+    filter_str = build_video_filter(
+        width=1280,
+        height=720,
+        webcam=clip.webcam,
+        hook_banner_text=clip.hook_caption,
+    )
+    assert "y=110" in filter_str
+    assert "box=1:boxcolor=black@0.65:boxborderw=16" in filter_str
+    assert "enable='between(t,0,3)'" in filter_str
+
+    out = tmp_path / "out_clean_hook.mp4"
+    mp4_path, thumb_path = render_vertical_clip(
+        source_video_path=src,
+        output_path=out,
+        clip=clip,
+        caption_style=CaptionStyle.CLEAN_WHITE,
+        show_hook_banner=True,
+    )
+    assert mp4_path.exists()
+    assert thumb_path is not None and thumb_path.exists()
+    info = verify_rendered_clip(mp4_path)
+    assert (info["width"], info["height"]) == (1080, 1920)
+    assert info["has_audio"] is True
+    assert info["duration"] >= 5.0
+
+
+def test_render_vertical_caption_style_none(tmp_path: Path):
+    src = _make_synthetic_source(tmp_path / "synthetic_nocap.mp4", duration=6)
+
+    clip = RankedClip(
+        candidate_id=3,
+        rank=1,
+        start_time=0.0,
+        end_time=5.5,
+        overall_score=8.5,
+        confidence=88.0,
+        hook_caption="",
+        webcam=WebcamRegion(quadrant=WebcamQuadrant.NONE),
+        words=[
+            TranscriptWord(word="hidden", start=0.4, end=0.9),
+            TranscriptWord(word="captions", start=1.0, end=1.5),
+        ],
+    )
+    out = tmp_path / "out_none.mp4"
+    mp4_path, thumb_path = render_vertical_clip(
+        source_video_path=src,
+        output_path=out,
+        clip=clip,
+        caption_style=CaptionStyle.NONE,
+        show_hook_banner=True,
+    )
+    assert mp4_path.exists()
+    assert thumb_path is not None and thumb_path.exists()
+    assert not out.with_suffix(".ass").exists()
+    info = verify_rendered_clip(mp4_path)
+    assert (info["width"], info["height"]) == (1080, 1920)

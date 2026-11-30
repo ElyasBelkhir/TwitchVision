@@ -191,3 +191,101 @@ async def _run_job_async(job_id: str) -> None:
 def process_vod_job(job_id: str) -> None:
     """Modal entrypoint executed asynchronously per VOD job."""
     asyncio.run(_run_job_async(job_id))
+
+
+async def _run_rerender_async(
+    clip_id: str,
+    start_time: float,
+    end_time: float,
+    hook_caption: str,
+    caption_style: str,
+    show_hook_banner: bool,
+) -> None:
+    import tempfile
+
+    from sqlalchemy import select
+
+    from api.db import AsyncSessionLocal
+    from api.models_db import Clip, Job, SubscriptionTier, User
+    from api.services.storage import R2Storage
+    from core.ingest import extract_hls_segment, fetch_vod_metadata
+    from core.models import CaptionStyle, RankedClip
+    from core.render import render_vertical_clip
+
+    storage = R2Storage()
+    async with AsyncSessionLocal() as db:
+        res = await db.execute(select(Clip).where(Clip.id == clip_id))
+        clip_row = res.scalar_one_or_none()
+        if not clip_row:
+            return
+        job_res = await db.execute(select(Job).where(Job.id == clip_row.job_id))
+        job = job_res.scalar_one_or_none()
+        user_res = await db.execute(select(User).where(User.id == clip_row.user_id))
+        user = user_res.scalar_one_or_none()
+        if not job or not user:
+            return
+
+        meta = fetch_vod_metadata(job.vod_url)
+        high_url = meta.hls_high_url or meta.hls_low_url
+        if not high_url:
+            return
+
+        watermark = "TwitchVision.ai" if user.tier == SubscriptionTier.FREE.value else None
+        dur = max(5.0, end_time - start_time)
+        with tempfile.TemporaryDirectory(prefix="tv_rerender_") as tmp:
+            tmp_dir = Path(tmp)
+            hq_seg = tmp_dir / "hq.mp4"
+            extract_hls_segment(high_url, hq_seg, start_time, dur, reencode_low_res=False)
+
+            ranked = RankedClip(
+                candidate_id=0,
+                rank=clip_row.rank,
+                start_time=start_time,
+                end_time=end_time,
+                overall_score=clip_row.overall_score,
+                confidence=clip_row.confidence,
+                hook_caption=hook_caption,
+            )
+            out_mp4 = tmp_dir / f"rerender_{clip_row.id}.mp4"
+            style = CaptionStyle(caption_style)
+            mp4_path, thumb_path = render_vertical_clip(
+                source_video_path=hq_seg,
+                output_path=out_mp4,
+                clip=ranked,
+                start_offset_in_source=0.0,
+                watermark_text=watermark,
+                enable_captions=style != CaptionStyle.NONE,
+                caption_style=style,
+                show_hook_banner=show_hook_banner,
+            )
+            r2_key = f"clips/{user.id}/{job.id}/{mp4_path.name}"
+            storage.upload_file(mp4_path, r2_key, content_type="video/mp4")
+            clip_row.r2_key = r2_key
+            if thumb_path:
+                t_key = f"clips/{user.id}/{job.id}/{thumb_path.name}"
+                storage.upload_file(thumb_path, t_key, content_type="image/jpeg")
+                clip_row.thumbnail_r2_key = t_key
+            await db.commit()
+
+
+@app.function(
+    image=worker_image,
+    cpu=4,
+    memory=4096,
+    timeout=300,
+    secrets=[modal.Secret.from_name("twitchvision-secrets")],
+)
+def rerender_clip_job(
+    clip_id: str,
+    start_time: float,
+    end_time: float,
+    hook_caption: str,
+    caption_style: str,
+    show_hook_banner: bool,
+) -> None:
+    """Modal entrypoint to trim & re-render an existing clip."""
+    asyncio.run(
+        _run_rerender_async(
+            clip_id, start_time, end_time, hook_caption, caption_style, show_hook_banner
+        )
+    )

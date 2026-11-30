@@ -370,3 +370,65 @@ def analyze_audio_energy(audio_path: Path, bucket_sec: float = 1.0) -> list[tupl
             buckets[idx] = energy
 
     return [(idx * bucket_sec, buckets[idx]) for idx in sorted(buckets)]
+
+
+def detect_youtube_heatmap_moments(
+    heatmap: list[dict],
+    vod_duration: float,
+    min_spacing_sec: float = 180.0,
+) -> list[HypeMoment]:
+    """
+    Convert YouTube 'Most Replayed' heatmap entries into HypeMoment objects
+    anchored [-15s, +20s] around top peaks with NMS spacing.
+    """
+    if not heatmap or vod_duration <= 0:
+        return []
+
+    parsed_entries: list[tuple[float, float, float]] = []
+    for entry in heatmap:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            start = float(entry["start_time"])
+            end = float(entry["end_time"])
+            val = float(entry["value"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if val <= 0:
+            continue
+        parsed_entries.append((start, end, val))
+
+    if not parsed_entries:
+        return []
+
+    max_val = max(val for _, _, val in parsed_entries)
+    scale = max_val if max_val > 1.0 else 1.0
+
+    candidates: list[HypeMoment] = []
+    for start, end, val in parsed_entries:
+        score = min(max(val / scale, 0.0), 1.0)
+        peak_time = (start + end) / 2.0
+        clip_start = max(0.0, peak_time - 15.0)
+        clip_end = min(vod_duration, peak_time + 20.0)
+        candidates.append(
+            HypeMoment(
+                start_time=clip_start,
+                end_time=clip_end,
+                peak_time=peak_time,
+                sentiment_score=0.0,
+                emote_score=score,
+                chat_velocity=0.0,
+                composite_score=score,
+            )
+        )
+
+    candidates.sort(key=lambda m: m.composite_score, reverse=True)
+
+    if min_spacing_sec > 0:
+        kept: list[HypeMoment] = []
+        for moment in candidates:
+            if all(abs(moment.peak_time - k.peak_time) >= min_spacing_sec for k in kept):
+                kept.append(moment)
+        return kept
+
+    return candidates

@@ -11,7 +11,18 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from core.config import get_settings
-from core.models import RankedClip, TranscriptWord, WebcamQuadrant, WebcamRegion
+from core.models import CaptionStyle, RankedClip, TranscriptWord, WebcamQuadrant, WebcamRegion
+
+_ASS_STYLE_LINES = {
+    CaptionStyle.BOLD_YELLOW: (
+        "Style: Default,DejaVu Sans,68,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,"
+        "-1,0,0,0,100,100,0,0,1,5,2,2,60,60,360,1"
+    ),
+    CaptionStyle.CLEAN_WHITE: (
+        "Style: Default,DejaVu Sans,62,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,"
+        "0,0,0,0,100,100,0,0,1,2,3,2,60,60,360,1"
+    ),
+}
 
 
 def get_video_dimensions(video_path: Path) -> Tuple[int, int]:
@@ -43,15 +54,20 @@ def generate_ass_subtitles(
     clip_start: float,
     clip_end: float,
     output_path: Path,
+    caption_style: CaptionStyle = CaptionStyle.BOLD_YELLOW,
 ) -> Optional[Path]:
     """
     Generate styled .ass subtitles with active-word highlighting grouped in 3-word phrases.
     """
+    if caption_style == CaptionStyle.NONE:
+        return None
+
     filtered = [w for w in words if clip_start - 0.05 <= w.start <= clip_end]
     if not filtered:
         return None
 
-    header = """[Script Info]
+    style_line = _ASS_STYLE_LINES.get(caption_style, _ASS_STYLE_LINES[CaptionStyle.BOLD_YELLOW])
+    header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
@@ -59,7 +75,7 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,DejaVu Sans,68,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,5,2,2,60,60,360,1
+{style_line}
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -134,6 +150,7 @@ def build_video_filter(
     ass_path: Optional[Path] = None,
     watermark_text: Optional[str] = None,
     wide_action: bool = False,
+    hook_banner_text: Optional[str] = None,
 ) -> str:
     """
     Build FFmpeg filter_complex string producing 1080x1920 vertical video.
@@ -196,6 +213,20 @@ def build_video_filter(
         )
         cur = "vwm"
 
+    if hook_banner_text and hook_banner_text.strip():
+        safe_hook = (
+            hook_banner_text.strip()
+            .replace("\\", "\\\\")
+            .replace(":", "\\:")
+            .replace("'", "")
+        )
+        chain += (
+            f";[{cur}]drawtext=text='{safe_hook}':fontsize=42:fontcolor=white:"
+            f"x=(w-text_w)/2:y=110:box=1:boxcolor=black@0.65:boxborderw=16:"
+            f"enable='between(t,0,3)'[vhook]"
+        )
+        cur = "vhook"
+
     chain += f";[{cur}]null[vout]"
     return chain
 
@@ -256,6 +287,8 @@ def render_vertical_clip(
     watermark_text: Optional[str] = None,
     enable_captions: bool = True,
     wide_action: Optional[bool] = None,
+    caption_style: CaptionStyle = CaptionStyle.BOLD_YELLOW,
+    show_hook_banner: bool = False,
 ) -> Tuple[Path, Optional[Path]]:
     """
     Render vertical 1080x1920 clip + JPEG thumbnail from a source segment.
@@ -267,17 +300,23 @@ def render_vertical_clip(
     width, height = get_video_dimensions(source_video_path)
 
     ass_path: Optional[Path] = None
-    if enable_captions and clip.words:
+    if enable_captions and caption_style != CaptionStyle.NONE and clip.words:
         ass_candidate = output_path.with_suffix(".ass")
         ass_path = generate_ass_subtitles(
             words=clip.words,
             clip_start=clip.start_time,
             clip_end=clip.end_time,
             output_path=ass_candidate,
+            caption_style=caption_style,
         )
 
     use_wide_action = (
         wide_action if wide_action is not None else bool(getattr(clip, "wide_action", False))
+    )
+    hook_banner_text = (
+        clip.hook_caption
+        if show_hook_banner and clip.hook_caption and clip.hook_caption.strip()
+        else None
     )
     filter_complex = build_video_filter(
         width=width,
@@ -286,6 +325,7 @@ def render_vertical_clip(
         ass_path=ass_path,
         watermark_text=watermark_text,
         wide_action=use_wide_action,
+        hook_banner_text=hook_banner_text,
     )
 
     cmd = [

@@ -12,19 +12,23 @@ from pathlib import Path
 from typing import Callable, List, Optional
 
 from core.config import get_settings
-from core.hype import analyze_chat_hype
+from core.hype import analyze_chat_hype, detect_youtube_heatmap_moments
 from core.ingest import (
     VodAccessError,
     download_chat_only,
+    download_youtube_subtitles,
     extract_audio_mp3,
     extract_hls_segment,
     fetch_channel_emotes,
     fetch_vod_metadata,
+    fetch_youtube_heatmap,
+    parse_vtt_subtitles,
 )
 from core.models import (
     AIMode,
     CandidateEvalRecord,
     CandidateWindow,
+    CaptionStyle,
     ClipResult,
     PipelineEvalReport,
     PipelineProgress,
@@ -76,6 +80,8 @@ def run_clipping_pipeline(
     min_confidence: float = 65.0,
     allow_fallback_if_none_pass: bool = False,
     enable_captions: bool = True,
+    caption_style: CaptionStyle = CaptionStyle.BOLD_YELLOW,
+    show_hook_banner: bool = False,
     lookback_minutes: Optional[int] = None,
     watermark_text: Optional[str] = None,
     output_dir: Optional[Path] = None,
@@ -109,37 +115,49 @@ def run_clipping_pipeline(
             if meta.is_live and meta.duration_seconds > 30.0
             else meta.duration_seconds
         )
+        is_youtube = meta.source == "youtube" or meta.vod_id.startswith("yt_")
         is_freeform = scan_mode == ScanMode.DEEP_FREEFORM or bool(custom_prompt.strip())
         messages = []
         hype_moments = []
-        try:
-            chat_path = download_chat_only(
-                meta.vod_id,
-                work_dir / "chat",
-                oauth_token=oauth_token,
-                vod_duration=effective_end,
-                start_offset_sec=start_offset,
-            )
-            _emit(progress_cb, "hype", 25, "Analyzing Twitch chat emotes and velocity spikes...")
-            extra_emotes = fetch_channel_emotes(meta.channel) if meta.channel else None
-            messages, hype_moments = analyze_chat_hype(
-                chat_path,
-                effective_end,
-                preset=preset.value,
-                extra_comedy_emotes=extra_emotes,
-            )
-            if start_offset > 0:
-                hype_moments = [m for m in hype_moments if m.peak_time >= start_offset]
-        except VodAccessError:
-            if not is_freeform:
-                raise
-            _emit(progress_cb, "hype", 25, "Chat replay unavailable; continuing with full-audio transcript...")
+
+        if is_youtube:
+            _emit(progress_cb, "hype", 25, "Analyzing YouTube replay heatmap...")
+            heatmap = fetch_youtube_heatmap(meta.url)
+            hype_moments = detect_youtube_heatmap_moments(heatmap, effective_end)
+        else:
+            try:
+                chat_path = download_chat_only(
+                    meta.vod_id,
+                    work_dir / "chat",
+                    oauth_token=oauth_token,
+                    vod_duration=effective_end,
+                    start_offset_sec=start_offset,
+                )
+                _emit(progress_cb, "hype", 25, "Analyzing Twitch chat emotes and velocity spikes...")
+                extra_emotes = fetch_channel_emotes(meta.channel) if meta.channel else None
+                messages, hype_moments = analyze_chat_hype(
+                    chat_path,
+                    effective_end,
+                    preset=preset.value,
+                    extra_comedy_emotes=extra_emotes,
+                )
+                if start_offset > 0:
+                    hype_moments = [m for m in hype_moments if m.peak_time >= start_offset]
+            except VodAccessError:
+                if not is_freeform:
+                    raise
+                _emit(progress_cb, "hype", 25, "Chat replay unavailable; continuing with full-audio transcript...")
 
         # Stage 2: Transcript & Candidate Discovery
         segments: List[TranscriptSegment] = cached_segments or []
         candidates: List[CandidateWindow] = []
 
-        if scan_mode == ScanMode.DEEP_FREEFORM or custom_prompt.strip():
+        if is_youtube and not segments:
+            vtt_path = download_youtube_subtitles(meta.url, work_dir / "subs")
+            if vtt_path:
+                segments = parse_vtt_subtitles(vtt_path)
+
+        if scan_mode == ScanMode.DEEP_FREEFORM or custom_prompt.strip() or (is_youtube and not hype_moments):
             if not segments:
                 _emit(progress_cb, "transcribe", 40, "Extracting audio and transcribing via Groq Whisper...")
                 audio_src = meta.audio_url or meta.hls_low_url
@@ -321,6 +339,7 @@ def run_clipping_pipeline(
             extract_hls_segment(high_url, hq_seg, clip.start_time, dur, reencode_low_res=False)
 
             out_mp4 = out_dir / f"vod_{meta.vod_id}_clip_{clip.rank}_score_{clip.overall_score:.1f}.mp4"
+            effective_style = caption_style if enable_captions else CaptionStyle.NONE
             mp4_path, thumb_path = render_vertical_clip(
                 source_video_path=hq_seg,
                 output_path=out_mp4,
@@ -328,6 +347,8 @@ def run_clipping_pipeline(
                 start_offset_in_source=0.0,
                 watermark_text=watermark_text,
                 enable_captions=enable_captions,
+                caption_style=effective_style,
+                show_hook_banner=show_hook_banner,
             )
             results.append(
                 ClipResult(

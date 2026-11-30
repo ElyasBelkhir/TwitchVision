@@ -4,6 +4,7 @@ Stage 0 & Partial Fetch Ingestion:
 - yt-dlp HLS stream URL resolution (360p proxy + 1080p source + bestaudio)
 - FFmpeg partial HLS segment extraction for candidates and final renders
 """
+import html
 import json
 import os
 import re
@@ -12,10 +13,11 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-from core.models import VodMetadata
+from core.models import TranscriptSegment, VodMetadata
 
 TWITCH_PUBLIC_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
 TWITCH_GQL_CHAT_HASH = "b70a3591ff0f4e0313d126c6a1502d79a1c02baebb288227c582044aa76adf6a"
@@ -98,9 +100,56 @@ def resolve_live_channel_vod(channel_login: str) -> tuple[str, bool]:
         return vod_id, True
 
 
+_YOUTUBE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
+
+
+def extract_youtube_id(url: str) -> Optional[str]:
+    """Extract YouTube video ID from watch, youtu.be, or /live/ URLs."""
+    if not url or not isinstance(url, str):
+        return None
+    cleaned = url.strip()
+    if not cleaned:
+        return None
+    if not re.match(r"^https?://", cleaned, re.IGNORECASE):
+        if re.match(r"^(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)/", cleaned, re.IGNORECASE):
+            cleaned = f"https://{cleaned}"
+        else:
+            return None
+
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+    parts = [p for p in parsed.path.split("/") if p]
+
+    if host in ("youtu.be", "www.youtu.be"):
+        if parts and _YOUTUBE_ID_RE.match(parts[0]):
+            return parts[0]
+        return None
+
+    if host in ("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"):
+        if parsed.path in ("/watch", "/watch/"):
+            video_ids = parse_qs(parsed.query).get("v") or []
+            if video_ids and _YOUTUBE_ID_RE.match(video_ids[0]):
+                return video_ids[0]
+            return None
+        if len(parts) >= 2 and parts[0] in ("live", "shorts", "embed", "v"):
+            if _YOUTUBE_ID_RE.match(parts[1]):
+                return parts[1]
+    return None
+
+
+def is_youtube_url(url: str) -> bool:
+    """Return True if the given string is a supported YouTube video/live URL."""
+    return extract_youtube_id(url) is not None
+
+
 def extract_vod_id(vod_url: str) -> str:
-    """Extract numeric Twitch VOD ID from a URL, raw ID, or live channel URL."""
+    """Extract Twitch VOD ID or prefixed YouTube ID (`yt_<id>`) from a URL, raw ID, or live channel URL."""
     cleaned = vod_url.strip()
+    if cleaned.startswith("yt_") and len(cleaned) > 3:
+        return cleaned
+    yt_id = extract_youtube_id(cleaned)
+    if yt_id:
+        return f"yt_{yt_id}"
     match = re.search(r"/videos/(\d+)", cleaned)
     if match:
         return match.group(1)
@@ -114,31 +163,44 @@ def extract_vod_id(vod_url: str) -> str:
 
 
 def normalize_vod_url(vod_url_or_id: str) -> str:
-    """Return canonical Twitch VOD URL."""
-    vod_id = extract_vod_id(vod_url_or_id)
+    """Return canonical Twitch or YouTube VOD URL."""
+    cleaned = vod_url_or_id.strip()
+    if cleaned.startswith("yt_") and len(cleaned) > 3:
+        return f"https://www.youtube.com/watch?v={cleaned.removeprefix('yt_')}"
+    yt_id = extract_youtube_id(cleaned)
+    if yt_id:
+        return f"https://www.youtube.com/watch?v={yt_id}"
+    vod_id = extract_vod_id(cleaned)
     return f"https://www.twitch.tv/videos/{vod_id}"
 
 
 def fetch_vod_metadata(vod_url_or_id: str) -> VodMetadata:
     """
     Resolve VOD metadata and HLS stream URLs using yt-dlp without downloading video.
-    Supports both VOD URLs/IDs and live Twitch channel URLs.
+    Supports Twitch VODs, live Twitch channel URLs, and YouTube VOD/live URLs.
     """
-    channel_login = extract_channel_login(vod_url_or_id)
+    cleaned = vod_url_or_id.strip()
+    is_yt = cleaned.startswith("yt_") or is_youtube_url(cleaned)
     is_live = False
-    if channel_login:
-        vod_id, is_live = resolve_live_channel_vod(channel_login)
+
+    if is_yt:
+        vod_id = extract_vod_id(cleaned)
+        url = normalize_vod_url(vod_id)
     else:
-        vod_id = extract_vod_id(vod_url_or_id)
-    url = normalize_vod_url(vod_id)
+        channel_login = extract_channel_login(cleaned)
+        if channel_login:
+            vod_id, is_live = resolve_live_channel_vod(channel_login)
+        else:
+            vod_id = extract_vod_id(cleaned)
+        url = normalize_vod_url(vod_id)
 
     cmd = [_resolve_bin("yt-dlp"), "--dump-single-json", "--no-playlist", "--no-warnings", url]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
 
     if result.returncode != 0:
         stderr = result.stderr.strip()
-        if any(tok in stderr.lower() for tok in ("subscriber", "private", "not found", "404")):
-            raise VodAccessError(f"Cannot access Twitch VOD {vod_id}: {stderr}")
+        if any(tok in stderr.lower() for tok in ("subscriber", "private", "not found", "404", "unavailable")):
+            raise VodAccessError(f"Cannot access VOD {vod_id}: {stderr}")
         raise RuntimeError(f"yt-dlp metadata failed for {vod_id}: {stderr}")
 
     info = json.loads(result.stdout)
@@ -164,6 +226,136 @@ def fetch_vod_metadata(vod_url_or_id: str) -> VodMetadata:
         hls_high_url=hls_high_url,
         audio_url=audio_url,
     )
+
+
+def fetch_youtube_heatmap(url: str) -> list[dict]:
+    """
+    Fetch YouTube 'Most Replayed' heatmap buckets via yt-dlp without downloading video.
+    Returns a list of {"start_time": float, "end_time": float, "value": float} dicts.
+    """
+    target_url = normalize_vod_url(url)
+    cmd = [_resolve_bin("yt-dlp"), "--dump-single-json", "--no-playlist", "--no-warnings", target_url]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except Exception:
+        return []
+    if result.returncode != 0:
+        return []
+
+    try:
+        info = json.loads(result.stdout)
+    except Exception:
+        return []
+
+    raw_heatmap = info.get("heatmap") or []
+    buckets: list[dict] = []
+    for item in raw_heatmap:
+        if not isinstance(item, dict):
+            continue
+        try:
+            buckets.append(
+                {
+                    "start_time": float(item["start_time"]),
+                    "end_time": float(item["end_time"]),
+                    "value": float(item["value"]),
+                }
+            )
+        except (KeyError, TypeError, ValueError):
+            continue
+    return buckets
+
+
+def download_youtube_subtitles(url: str, work_dir: Path) -> Optional[Path]:
+    """
+    Download English VTT subtitles (manual or auto-generated) for a YouTube video via yt-dlp.
+    Returns the path to the downloaded .vtt file, or None if unavailable.
+    """
+    work_dir = Path(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    vod_id = extract_vod_id(url)
+    target_url = normalize_vod_url(vod_id)
+
+    existing = sorted(work_dir.glob(f"{vod_id}*.vtt"))
+    if existing:
+        return existing[0]
+
+    cmd = [
+        _resolve_bin("yt-dlp"),
+        "--write-auto-subs",
+        "--write-subs",
+        "--sub-lang",
+        "en",
+        "--sub-format",
+        "vtt",
+        "--skip-download",
+        "--no-playlist",
+        "--no-warnings",
+        "-o",
+        str(work_dir / f"{vod_id}.%(ext)s"),
+        target_url,
+    ]
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except Exception:
+        return None
+
+    matches = sorted(work_dir.glob(f"{vod_id}*.vtt"))
+    return matches[0] if matches else None
+
+
+_VTT_TIMESTAMP_RE = re.compile(
+    r"^\s*(\d{1,2}:)?(\d{2}):(\d{2}[.,]\d{3})\s*-->\s*(\d{1,2}:)?(\d{2}):(\d{2}[.,]\d{3})"
+)
+_VTT_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _parse_vtt_ts(hours: Optional[str], minutes: str, seconds: str) -> float:
+    h = int(hours.rstrip(":")) if hours else 0
+    m = int(minutes)
+    s = float(seconds.replace(",", "."))
+    return h * 3600.0 + m * 60.0 + s
+
+
+def parse_vtt_subtitles(vtt_path: Path) -> list[TranscriptSegment]:
+    """Parse a WebVTT (.vtt) subtitle file into TranscriptSegment objects."""
+    path = Path(vtt_path)
+    if not path.exists():
+        return []
+
+    content = path.read_text(encoding="utf-8", errors="replace")
+    segments: list[TranscriptSegment] = []
+
+    lines = content.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        match = _VTT_TIMESTAMP_RE.match(line)
+        if not match:
+            i += 1
+            continue
+
+        start = _parse_vtt_ts(match.group(1), match.group(2), match.group(3))
+        end = _parse_vtt_ts(match.group(4), match.group(5), match.group(6))
+        i += 1
+
+        text_lines: list[str] = []
+        while i < len(lines) and lines[i].strip() != "":
+            cleaned = _VTT_TAG_RE.sub("", lines[i])
+            cleaned = html.unescape(cleaned).strip()
+            if cleaned:
+                text_lines.append(cleaned)
+            i += 1
+
+        text = " ".join(text_lines).strip()
+        if not text:
+            continue
+
+        if segments and text == segments[-1].text:
+            segments[-1].end = max(segments[-1].end, end)
+        else:
+            segments.append(TranscriptSegment(start=start, end=end, text=text))
+
+    return segments
 
 
 def _pick_format_url(formats: list, max_height: int, target_height: int) -> Optional[str]:

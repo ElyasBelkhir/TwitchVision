@@ -86,6 +86,9 @@ async def init_db() -> None:
                 await conn.execute(
                     text("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS lookback_minutes INTEGER")
                 )
+                await conn.execute(
+                    text("ALTER TABLE clips ADD COLUMN IF NOT EXISTS caption_style VARCHAR(32) DEFAULT 'bold_yellow'")
+                )
     finally:
         await ddl_engine.dispose()
 

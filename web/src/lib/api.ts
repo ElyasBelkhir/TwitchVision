@@ -9,6 +9,7 @@ export type PromptPreset =
 
 export type AIMode = "standard" | "pro";
 export type ScanMode = "preset_hype" | "deep_freeform";
+export type CaptionStyle = "bold_yellow" | "clean_white" | "none";
 
 export interface HypeMoment {
   start_time: number;
@@ -58,9 +59,22 @@ export interface ClipItem {
   proof_of_humor: string;
   hook_strength: string;
   transcription: string;
+  caption_style?: CaptionStyle;
   video_url: string;
   thumbnail_url?: string | null;
   user_feedback?: number | null;
+}
+
+export interface WatchItem {
+  id: string;
+  channel_login: string;
+  preset: PromptPreset;
+  ai_mode: AIMode;
+  max_clips_per_stream: number;
+  cooldown_minutes: number;
+  discord_webhook_url?: string | null;
+  enabled: boolean;
+  created_at: string;
 }
 
 export interface LedgerEntry {
@@ -179,4 +193,48 @@ export async function startCheckout(product_key: string) {
     method: "POST",
     body: JSON.stringify({ product_key }),
   });
+}
+
+export async function rerenderClip(
+  clipId: string,
+  payload: {
+    start_time: number;
+    end_time: number;
+    hook_caption?: string;
+    caption_style: CaptionStyle;
+    show_hook_banner: boolean;
+  }
+) {
+  return apiFetch<{ status: string; clip_id: string; caption_style: CaptionStyle }>(
+    `/v1/clips/${clipId}/rerender`,
+    { method: "POST", body: JSON.stringify(payload) }
+  );
+}
+
+export async function sendClipToDiscord(clipId: string, webhook_url: string) {
+  return apiFetch<{ status: string; clip_id: string }>(`/v1/clips/${clipId}/discord`, {
+    method: "POST",
+    body: JSON.stringify({ webhook_url }),
+  });
+}
+
+export async function fetchWatchlist() {
+  return apiFetch<WatchItem[]>("/v1/watchlist");
+}
+
+export async function addWatchChannel(payload: {
+  channel: string;
+  preset: PromptPreset;
+  ai_mode: AIMode;
+  max_clips_per_stream: number;
+  discord_webhook_url?: string;
+}) {
+  return apiFetch<{ id: string; channel_login: string; enabled: boolean }>("/v1/watchlist", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function removeWatchChannel(watchId: string) {
+  return apiFetch<{ deleted: string }>(`/v1/watchlist/${watchId}`, { method: "DELETE" });
 }

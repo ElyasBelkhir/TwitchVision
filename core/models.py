@@ -25,6 +25,12 @@ class ScanMode(str, Enum):
     DEEP_FREEFORM = "deep_freeform"
 
 
+class CaptionStyle(str, Enum):
+    BOLD_YELLOW = "bold_yellow"
+    CLEAN_WHITE = "clean_white"
+    NONE = "none"
+
+
 class WebcamQuadrant(str, Enum):
     TOP_LEFT = "top_left"
     TOP_RIGHT = "top_right"
@@ -41,6 +47,7 @@ class VodMetadata(BaseModel):
     channel: str = ""
     duration_seconds: float
     is_live: bool = False
+    source: str = "twitch"
     hls_low_url: Optional[str] = None
     hls_high_url: Optional[str] = None
     audio_url: Optional[str] = None
