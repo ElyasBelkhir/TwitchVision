@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     TWITCH_CLIENT_SECRET: Optional[str] = None
     TWITCH_REDIRECT_URI: str = "http://localhost:3000/auth/callback"
     TWITCH_EVENTSUB_SECRET: Optional[str] = None
+    YOUTUBE_COOKIES_B64: Optional[str] = None
 
     # Database & Redis
     DATABASE_URL: str = "sqlite+aiosqlite:///./twitchvision.db"

@@ -174,6 +174,24 @@ def normalize_vod_url(vod_url_or_id: str) -> str:
     return f"https://www.twitch.tv/videos/{vod_id}"
 
 
+def _youtube_ytdlp_args() -> list[str]:
+    """Build yt-dlp extractor/cookie flags to avoid YouTube datacenter bot blocks."""
+    import base64
+    import tempfile
+
+    args = ["--extractor-args", "youtube:player_client=tv,android_vr,mweb"]
+    cookies_b64 = os.getenv("YOUTUBE_COOKIES_B64", "").strip()
+    if cookies_b64:
+        cookie_path = Path(tempfile.gettempdir()) / "tv_yt_cookies.txt"
+        if not cookie_path.exists():
+            try:
+                cookie_path.write_bytes(base64.b64decode(cookies_b64))
+            except Exception:
+                return args
+        args.extend(["--cookies", str(cookie_path)])
+    return args
+
+
 def fetch_vod_metadata(vod_url_or_id: str) -> VodMetadata:
     """
     Resolve VOD metadata and HLS stream URLs using yt-dlp without downloading video.
@@ -194,12 +212,20 @@ def fetch_vod_metadata(vod_url_or_id: str) -> VodMetadata:
             vod_id = extract_vod_id(cleaned)
         url = normalize_vod_url(vod_id)
 
-    cmd = [_resolve_bin("yt-dlp"), "--dump-single-json", "--no-playlist", "--no-warnings", url]
+    cmd = [_resolve_bin("yt-dlp"), "--dump-single-json", "--no-playlist", "--no-warnings"]
+    if is_yt:
+        cmd.extend(_youtube_ytdlp_args())
+    cmd.append(url)
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
 
     if result.returncode != 0:
         stderr = result.stderr.strip()
-        if any(tok in stderr.lower() for tok in ("subscriber", "private", "not found", "404", "unavailable")):
+        lower = stderr.lower()
+        if any(tok in lower for tok in ("not a bot", "sign in to confirm", "cookies")):
+            raise VodAccessError(
+                "YouTube blocked this server IP as a bot. Set YOUTUBE_COOKIES_B64 on Railway/Modal or try another video."
+            )
+        if any(tok in lower for tok in ("subscriber", "private", "not found", "404", "unavailable")):
             raise VodAccessError(f"Cannot access VOD {vod_id}: {stderr}")
         raise RuntimeError(f"yt-dlp metadata failed for {vod_id}: {stderr}")
 
@@ -222,6 +248,7 @@ def fetch_vod_metadata(vod_url_or_id: str) -> VodMetadata:
         channel=info.get("uploader") or info.get("channel") or "",
         duration_seconds=float(info.get("duration") or 0.0),
         is_live=is_live or bool(info.get("is_live")),
+        source="youtube" if is_yt else "twitch",
         hls_low_url=hls_low_url,
         hls_high_url=hls_high_url,
         audio_url=audio_url,
@@ -234,7 +261,14 @@ def fetch_youtube_heatmap(url: str) -> list[dict]:
     Returns a list of {"start_time": float, "end_time": float, "value": float} dicts.
     """
     target_url = normalize_vod_url(url)
-    cmd = [_resolve_bin("yt-dlp"), "--dump-single-json", "--no-playlist", "--no-warnings", target_url]
+    cmd = [
+        _resolve_bin("yt-dlp"),
+        "--dump-single-json",
+        "--no-playlist",
+        "--no-warnings",
+        *_youtube_ytdlp_args(),
+        target_url,
+    ]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     except Exception:
@@ -290,6 +324,7 @@ def download_youtube_subtitles(url: str, work_dir: Path) -> Optional[Path]:
         "--skip-download",
         "--no-playlist",
         "--no-warnings",
+        *_youtube_ytdlp_args(),
         "-o",
         str(work_dir / f"{vod_id}.%(ext)s"),
         target_url,
