@@ -6,6 +6,7 @@ Jobs Router:
 """
 import asyncio
 import json
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -21,6 +22,7 @@ from api.services.credits import (
     InsufficientCreditsError,
     TierLimitExceededError,
     estimate_job_credits,
+    refund_credits,
     reserve_credits,
     validate_tier_limits,
 )
@@ -163,6 +165,30 @@ async def create_job(
     )
 
 
+STALE_JOB_TIMEOUT = timedelta(minutes=30)
+
+
+async def _expire_stale_jobs(jobs: list[Job], db: AsyncSession) -> None:
+    """Auto-fail and refund jobs left running >30m (e.g. if Modal worker was interrupted by deploy)."""
+    now = datetime.now(timezone.utc)
+    dirty = False
+    for j in jobs:
+        if j.status not in (JobStatus.QUEUED.value, JobStatus.RUNNING.value):
+            continue
+        created = j.created_at
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        if now - created > STALE_JOB_TIMEOUT:
+            j.status = JobStatus.FAILED.value
+            j.stage = "failed"
+            j.error_message = "Job timed out or worker interrupted; unused credits refunded."
+            if j.credits_reserved > 0 and j.credits_charged == 0:
+                await refund_credits(db, j.user_id, j.id, j.credits_reserved, full_refund=True)
+            dirty = True
+    if dirty:
+        await db.commit()
+
+
 @router.get("")
 async def list_jobs(
     limit: int = 10,
@@ -176,7 +202,8 @@ async def list_jobs(
         .order_by(Job.created_at.desc())
         .limit(min(25, max(1, limit)))
     )
-    jobs = res.scalars().all()
+    jobs = list(res.scalars().all())
+    await _expire_stale_jobs(jobs, db)
     return [
         {
             "id": j.id,
@@ -204,6 +231,7 @@ async def get_job(
     job = res.scalar_one_or_none()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    await _expire_stale_jobs([job], db)
     return JobResponse(
         id=job.id,
         vod_id=job.vod_id,
