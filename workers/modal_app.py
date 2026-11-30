@@ -12,7 +12,8 @@ app = modal.App("twitchvision-worker")
 
 worker_image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("ffmpeg", "fonts-dejavu-core")
+    .apt_install("ffmpeg", "fonts-dejavu-core", "curl", "unzip")
+    .run_commands("curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh")
     .pip_install(
         "pydantic>=2.10",
         "pydantic-settings>=2.7",
@@ -22,7 +23,7 @@ worker_image = (
         "boto3>=1.35",
         "google-genai>=1.0",
         "groq>=0.15",
-        "yt-dlp>=2025.1",
+        "yt-dlp[default]>=2025.11",
         "twitch-archiver>=4.4.4",
         "nltk>=3.9",
         "numpy>=1.26",

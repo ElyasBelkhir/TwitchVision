@@ -179,7 +179,6 @@ def _youtube_ytdlp_args() -> list[str]:
     import base64
     import tempfile
 
-    args = ["--extractor-args", "youtube:player_client=tv,android_vr,mweb"]
     cookies_b64 = os.getenv("YOUTUBE_COOKIES_B64", "").strip()
     if cookies_b64:
         cookie_path = Path(tempfile.gettempdir()) / "tv_yt_cookies.txt"
@@ -187,9 +186,9 @@ def _youtube_ytdlp_args() -> list[str]:
             try:
                 cookie_path.write_bytes(base64.b64decode(cookies_b64))
             except Exception:
-                return args
-        args.extend(["--cookies", str(cookie_path)])
-    return args
+                return ["--extractor-args", "youtube:player_client=tv,android_vr,mweb"]
+        return ["--cookies", str(cookie_path)]
+    return ["--extractor-args", "youtube:player_client=tv,android_vr,mweb"]
 
 
 def fetch_vod_metadata(vod_url_or_id: str) -> VodMetadata:
