@@ -87,10 +87,12 @@ class _SingleClipEvalSchema(BaseModel):
 
 
 def build_intent_prompt(preset: PromptPreset, custom_prompt: str = "") -> str:
-    base = PRESET_INSTRUCTIONS.get(preset, PRESET_INSTRUCTIONS[PromptPreset.FUNNIEST])
     if custom_prompt.strip():
-        return f"{base}\nUser's specific request: {custom_prompt.strip()}"
-    return base
+        if preset == PromptPreset.CUSTOM:
+            return f"Primary goal — find and rank clips matching this exact request: {custom_prompt.strip()}"
+        base = PRESET_INSTRUCTIONS.get(preset, PRESET_INSTRUCTIONS[PromptPreset.FUNNIEST])
+        return f"Primary goal: {custom_prompt.strip()}\nSecondary style guide: {base}"
+    return PRESET_INSTRUCTIONS.get(preset, PRESET_INSTRUCTIONS[PromptPreset.FUNNIEST])
 
 
 def discover_candidates_from_map(

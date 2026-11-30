@@ -174,21 +174,118 @@ def normalize_vod_url(vod_url_or_id: str) -> str:
     return f"https://www.twitch.tv/videos/{vod_id}"
 
 
+def _is_port_open(port: int) -> bool:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.3)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _ensure_yt_sidecars() -> None:
+    """Start bgutil PO-token HTTP server (4416) and Cloudflare WARP wireproxy (1080) if installed."""
+    import shutil
+    import tempfile
+    import time
+
+    pot_entry = Path("/opt/bgutil-pot/server/build/main.js")
+    if pot_entry.exists() and not _is_port_open(4416):
+        subprocess.Popen(
+            ["node", str(pot_entry)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        for _ in range(20):
+            if _is_port_open(4416):
+                break
+            time.sleep(0.2)
+
+    if os.getenv("YT_PROXY_URL", "").strip():
+        return
+
+    if shutil.which("wgcf") and shutil.which("wireproxy") and not _is_port_open(1080):
+        wgcf_dir = Path(tempfile.gettempdir()) / "tv_wgcf"
+        wgcf_dir.mkdir(parents=True, exist_ok=True)
+        wp_conf = wgcf_dir / "wireproxy.conf"
+        if not wp_conf.exists():
+            try:
+                if not (wgcf_dir / "wgcf-account.toml").exists():
+                    subprocess.run(
+                        ["wgcf", "register", "--accept-tos"],
+                        cwd=wgcf_dir,
+                        capture_output=True,
+                        timeout=15,
+                    )
+                if not (wgcf_dir / "wgcf-profile.conf").exists():
+                    subprocess.run(
+                        ["wgcf", "generate"],
+                        cwd=wgcf_dir,
+                        capture_output=True,
+                        timeout=15,
+                    )
+                profile_txt = (wgcf_dir / "wgcf-profile.conf").read_text()
+                kv: dict[str, str] = {}
+                for line in profile_txt.splitlines():
+                    if "=" in line:
+                        k, v = line.split("=", 1)
+                        k = k.strip()
+                        v = v.strip()
+                        if k == "Address":
+                            # wireproxy expects a single IPv4 or IPv6 CIDR per Address line
+                            v = v.split(",")[0].strip()
+                        kv[k] = v
+                if {"PrivateKey", "Address", "PublicKey", "Endpoint"} <= kv.keys():
+                    wp_conf.write_text(
+                        "[Interface]\n"
+                        f"PrivateKey = {kv['PrivateKey']}\n"
+                        f"Address = {kv['Address']}\n"
+                        "DNS = 1.1.1.1\n\n"
+                        "[Peer]\n"
+                        f"PublicKey = {kv['PublicKey']}\n"
+                        f"Endpoint = {kv['Endpoint']}\n\n"
+                        "[Socks5]\n"
+                        "BindAddress = 127.0.0.1:1080\n"
+                    )
+            except Exception:
+                return
+
+        if wp_conf.exists():
+            subprocess.Popen(
+                ["wireproxy", "-c", str(wp_conf)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            for _ in range(25):
+                if _is_port_open(1080):
+                    break
+                time.sleep(0.2)
+
+
 def _youtube_ytdlp_args() -> list[str]:
-    """Build yt-dlp extractor/cookie flags to avoid YouTube datacenter bot blocks."""
+    """Build yt-dlp proxy, PO-token, and optional cookie flags for YouTube."""
     import base64
     import tempfile
 
-    cookies_b64 = os.getenv("YOUTUBE_COOKIES_B64", "").strip()
-    if cookies_b64:
-        cookie_path = Path(tempfile.gettempdir()) / "tv_yt_cookies.txt"
-        if not cookie_path.exists():
-            try:
-                cookie_path.write_bytes(base64.b64decode(cookies_b64))
-            except Exception:
-                return ["--extractor-args", "youtube:player_client=tv,android_vr,mweb"]
-        return ["--cookies", str(cookie_path)]
-    return ["--extractor-args", "youtube:player_client=tv,android_vr,mweb"]
+    _ensure_yt_sidecars()
+    args: list[str] = []
+
+    yt_proxy = os.getenv("YT_PROXY_URL", "").strip()
+    if yt_proxy:
+        args.extend(["--proxy", yt_proxy])
+    elif _is_port_open(1080):
+        args.extend(["--proxy", "socks5://127.0.0.1:1080"])
+
+    if os.getenv("YT_USE_COOKIES", "").strip() == "1":
+        cookies_b64 = os.getenv("YOUTUBE_COOKIES_B64", "").strip()
+        if cookies_b64:
+            cookie_path = Path(tempfile.gettempdir()) / "tv_yt_cookies.txt"
+            if not cookie_path.exists():
+                try:
+                    cookie_path.write_bytes(base64.b64decode(cookies_b64))
+                except Exception:
+                    return args
+            args.extend(["--cookies", str(cookie_path)])
+    return args
 
 
 def fetch_vod_metadata(vod_url_or_id: str) -> VodMetadata:

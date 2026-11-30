@@ -200,7 +200,7 @@ export default function StudioPage() {
       const created = await createJob({
         vod_url: vodUrl.trim(),
         vod_duration_seconds: preview?.duration_seconds || 3600,
-        preset: customPrompt.trim() && preset === "funniest" ? "custom" : preset,
+        preset: customPrompt.trim() ? "custom" : preset,
         custom_prompt: customPrompt.trim(),
         ai_mode: aiMode,
         scan_mode: effectiveScan,
@@ -332,12 +332,17 @@ export default function StudioPage() {
             {/* Step 2: Prompt Presets + Freeform + Options */}
             <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 space-y-5">
               <div>
-                <label className="mb-2 block text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                  2. What clips should the AI look for?
+                <label className="mb-2 flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  <span>2. What clips should the AI look for?</span>
+                  {customPrompt.trim() && (
+                    <span className="rounded bg-violet-500/20 px-2 py-0.5 text-[10px] font-semibold normal-case text-violet-300">
+                      Using custom prompt below
+                    </span>
+                  )}
                 </label>
                 <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                   {PRESETS.map((p) => {
-                    const active = preset === p.id;
+                    const active = !customPrompt.trim() && preset === p.id;
                     return (
                       <button
                         key={p.id}

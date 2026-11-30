@@ -12,8 +12,13 @@ app = modal.App("twitchvision-worker")
 
 worker_image = (
     modal.Image.debian_slim(python_version="3.11")
-    .apt_install("ffmpeg", "fonts-dejavu-core", "curl", "unzip")
-    .run_commands("curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh")
+    .apt_install("ffmpeg", "fonts-dejavu-core", "curl", "unzip", "git", "nodejs", "npm")
+    .run_commands(
+        "curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh",
+        "curl -fsSL https://github.com/ViRb3/wgcf/releases/download/v2.2.26/wgcf_2.2.26_linux_amd64 -o /usr/local/bin/wgcf && chmod +x /usr/local/bin/wgcf",
+        "curl -fsSL https://github.com/whyvl/wireproxy/releases/download/v1.0.9/wireproxy_linux_amd64.tar.gz | tar -xz -C /usr/local/bin wireproxy && chmod +x /usr/local/bin/wireproxy",
+        "git clone --single-branch --depth=1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /opt/bgutil-pot && cd /opt/bgutil-pot/server && npm ci && npx tsc",
+    )
     .pip_install(
         "pydantic>=2.10",
         "pydantic-settings>=2.7",
@@ -24,6 +29,7 @@ worker_image = (
         "google-genai>=1.0",
         "groq>=0.15",
         "yt-dlp[default]>=2025.11",
+        "bgutil-ytdlp-pot-provider>=1.2",
         "twitch-archiver>=4.4.4",
         "nltk>=3.9",
         "numpy>=1.26",
