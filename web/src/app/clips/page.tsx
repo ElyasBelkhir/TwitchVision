@@ -295,7 +295,7 @@ export default function ClipsPage() {
         <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <Link
-              href="/"
+              href="/app"
               className="flex h-10 w-10 items-center justify-center rounded-[10px] border border-border-strong text-text-secondary hover:text-text-primary"
               title="Back to Studio"
             >

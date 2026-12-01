@@ -78,12 +78,12 @@ export default function JobsActivityPage() {
     <div className="min-h-screen bg-bg text-text-primary lg:flex">
       <Navbar user={user} onSignOut={() => setUser(null)} />
 
-      <main className="flex-1 px-4 py-6 sm:px-8 lg:px-10">
+      <main className="flex-1 px-4 py-6 pb-24 sm:px-8 lg:px-10 lg:pb-10">
         <div className="mx-auto max-w-5xl space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <Link
-                href="/"
+                href="/app"
                 className="flex h-10 w-10 items-center justify-center rounded-[10px] border border-border-strong text-text-secondary transition hover:text-text-primary"
                 title="Back to Studio"
               >

@@ -214,13 +214,30 @@ async function seedAuth(page: Page) {
   });
 }
 
+test("Landing: public landing page renders signed-out and routes URL to /app", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: /Find the moments your chat lost it/i })
+  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Pricing" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "FAQ" })).toBeVisible();
+
+  await page
+    .getByPlaceholder("Paste a Twitch VOD or YouTube link")
+    .fill("https://www.twitch.tv/tarik");
+  await page.getByRole("button", { name: "Find my clips" }).click();
+  await expect(page).toHaveURL(/\/app\?url=https%3A%2F%2Fwww\.twitch\.tv%2Ftarik/);
+});
+
 test("Studio: 1-click Top Channel triggers preview and clickable HypeTimeline", async ({
   page,
 }) => {
   await seedAuth(page);
   await setupApiMocks(page);
 
-  await page.goto("/");
+  await page.goto("/app");
 
   // Category tabs and search box should render
   await expect(page.getByRole("button", { name: "IRL & Drama" })).toBeVisible();
@@ -258,7 +275,7 @@ test("Studio: Generate Clips shows 5-stage stepper and resumes job across reload
   await seedAuth(page);
   await setupApiMocks(page, { jobPollStatus: "completed" });
 
-  await page.goto("/");
+  await page.goto("/app");
   await page.locator('input[placeholder*="twitch.tv/tarik"]').fill("https://www.twitch.tv/tarik");
 
   await page.getByRole("button", { name: /Generate Clips/i }).click();

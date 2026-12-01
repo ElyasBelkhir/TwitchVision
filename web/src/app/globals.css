@@ -2,22 +2,31 @@
 
 @theme {
   --color-bg: #0B0D10;
+  --color-bg-raised: #0E1014;
   --color-bg-sidebar: #0E1014;
   --color-surface: #14171C;
   --color-surface-sunken: #0F1216;
   --color-surface-selected: #262B33;
+  --color-border: #20252D;
   --color-border-subtle: #20252D;
   --color-border-strong: #2E343D;
+  --color-track: #232830;
+  --color-text: #EDEFF2;
   --color-text-primary: #EDEFF2;
   --color-text-secondary: #C3CAD3;
   --color-text-muted: #9AA3AE;
 
-  /* Swapped neon green (#C8F542) -> Electric Cyan (#22D3EE) */
+  --color-accent: #22D3EE;
+  --color-accent-hover: #67E8F9;
+  --color-accent-tint: rgba(34, 211, 238, 0.12);
+  --color-bar-idle: #3A414C;
+
+  /* Existing aliases kept for compatibility */
   --color-hype: #22D3EE;
   --color-hype-tint: rgba(34, 211, 238, 0.12);
   --color-audio: #F59E0B;
   --color-audio-dim: #5A4119;
-  --color-chat-bar: #4A525E;
+  --color-chat-bar: #3A414C;
 
   --font-display: "Unbounded", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;

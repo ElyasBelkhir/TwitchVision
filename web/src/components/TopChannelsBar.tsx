@@ -190,10 +190,10 @@ export function TopChannelsBar({
                     onCategoryChange(cat.id);
                     setQuery("");
                   }}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                  className={`h-9 rounded-[10px] px-3 text-xs font-semibold transition ${
                     active
-                      ? "bg-cyan-600 text-white"
-                      : "border border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-zinc-700 hover:text-white"
+                      ? "bg-accent text-bg"
+                      : "border border-border-strong bg-surface-sunken text-text-secondary hover:border-accent/50 hover:text-text"
                   }`}
                 >
                   {cat.label}
@@ -211,10 +211,10 @@ export function TopChannelsBar({
               onCategoryChange("youtube");
               setQuery("");
             }}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+            className={`inline-flex h-9 items-center gap-1.5 rounded-[10px] px-3 text-xs font-semibold transition ${
               isYouTubeMode
-                ? "bg-red-600 text-white"
-                : "border border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-red-500/50 hover:text-white"
+                ? "bg-accent text-bg"
+                : "border border-border-strong bg-surface-sunken text-text-secondary hover:border-accent/50 hover:text-text"
             }`}
           >
             <Youtube className="h-3.5 w-3.5" />
@@ -237,7 +237,7 @@ export function TopChannelsBar({
               setQuery(e.target.value);
               setExpandedStreamer(null);
             }}
-            className="w-full rounded-xl border border-zinc-800 bg-zinc-950 py-2 pl-8 pr-8 text-xs text-white placeholder-zinc-500 focus:border-cyan-500 focus:outline-none"
+            className="h-11 w-full rounded-[12px] border border-border-strong bg-surface-sunken py-2 pl-8 pr-8 text-xs text-text placeholder-text-muted focus:border-accent focus:outline-none"
           />
           {searching ? (
             <Loader2 className="absolute right-2.5 top-2.5 h-3.5 w-3.5 animate-spin text-cyan-400" />

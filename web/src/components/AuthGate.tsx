@@ -29,14 +29,14 @@ export function AuthGate({ onSuccess }: AuthGateProps) {
   }
 
   return (
-    <div className="mx-auto mt-14 max-w-md rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6 shadow-xl">
-      <div className="mb-4 flex items-center gap-2 text-cyan-400">
-        <Sparkles className="h-5 w-5" />
-        <span className="text-xs font-semibold uppercase tracking-wider">Get Started Free</span>
+    <div className="mx-auto mt-10 max-w-md rounded-[18px] border border-border bg-surface p-6">
+      <div className="mb-3 flex items-center gap-2 font-mono text-xs uppercase tracking-[0.08em] text-accent">
+        <Sparkles className="h-4 w-4" />
+        <span>Get Started Free</span>
       </div>
-      <h2 className="text-xl font-bold text-white">Sign in to TwitchVision</h2>
-      <p className="mt-1 text-sm text-zinc-400">
-        Start with <span className="font-semibold text-cyan-300">10 free credits</span>. Paste any YouTube video, Twitch VOD, or live stream and find viral clips in minutes.
+      <h2 className="font-display text-xl font-bold text-text">Sign in to TwitchVision</h2>
+      <p className="mt-1.5 text-sm text-text-muted">
+        Start with <span className="font-semibold text-accent-hover">10 free credits</span>. Paste any YouTube video, Twitch VOD, or live stream and find viral clips in minutes.
       </p>
 
       <form onSubmit={handleSubmit} className="mt-5 space-y-3">
@@ -46,13 +46,13 @@ export function AuthGate({ onSuccess }: AuthGateProps) {
           placeholder="you@example.com"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
-          className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-cyan-500 focus:outline-none"
+          className="h-11 w-full rounded-[12px] border border-border-strong bg-surface-sunken px-3.5 text-sm text-text placeholder-text-muted focus:border-accent focus:outline-none"
         />
         {error && <p className="text-xs text-red-400">{error}</p>}
         <button
           type="submit"
           disabled={loading}
-          className="w-full rounded-xl bg-cyan-600 py-2.5 text-sm font-semibold text-white transition hover:bg-cyan-500 disabled:opacity-50"
+          className="h-11 w-full rounded-[12px] bg-accent text-sm font-semibold text-bg transition hover:bg-accent-hover disabled:opacity-50"
         >
           {loading ? "Signing in..." : "Continue with Email"}
         </button>
