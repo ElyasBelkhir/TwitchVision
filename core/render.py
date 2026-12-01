@@ -151,6 +151,7 @@ def build_video_filter(
     watermark_text: Optional[str] = None,
     wide_action: bool = False,
     hook_banner_text: Optional[str] = None,
+    layout_mode: str = "cam_game",
 ) -> str:
     """
     Build FFmpeg filter_complex string producing 1080x1920 vertical video.
@@ -160,7 +161,19 @@ def build_video_filter(
     out_h = settings.OUTPUT_HEIGHT
     cam_box = _resolve_webcam_crop(webcam, width, height)
 
-    if wide_action:
+    if layout_mode == "cam_only":
+        if cam_box:
+            cw, ch, cx, cy = cam_box
+        else:
+            cw = max(2, int(width * 0.28))
+            ch = max(2, int(height * 0.28))
+            cx, cy = 0, 0
+        chain = (
+            f"[0:v]crop={cw}:{ch}:{cx}:{cy},"
+            f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
+            f"crop={out_w}:{out_h}[vbase]"
+        )
+    elif layout_mode != "game_only" and wide_action:
         chain = (
             f"[0:v]split=2[vbg][vfg];"
             f"[vbg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
@@ -168,7 +181,7 @@ def build_video_filter(
             f"[vfg]scale={out_w}:-2[fg];"
             f"[bg][fg]overlay=(W-w)/2:(H-h)/2[vbase]"
         )
-    elif cam_box and webcam.quadrant != WebcamQuadrant.CENTER_CAM:
+    elif layout_mode != "game_only" and cam_box and webcam.quadrant != WebcamQuadrant.CENTER_CAM:
         cw, ch, cx, cy = cam_box
         cam_h = 672  # 35% of 1920
         game_h = out_h - cam_h  # 1248 (65%)
@@ -289,6 +302,7 @@ def render_vertical_clip(
     wide_action: Optional[bool] = None,
     caption_style: CaptionStyle = CaptionStyle.BOLD_YELLOW,
     show_hook_banner: bool = False,
+    layout_mode: str = "cam_game",
 ) -> Tuple[Path, Optional[Path]]:
     """
     Render vertical 1080x1920 clip + JPEG thumbnail from a source segment.
@@ -326,6 +340,7 @@ def render_vertical_clip(
         watermark_text=watermark_text,
         wide_action=use_wide_action,
         hook_banner_text=hook_banner_text,
+        layout_mode=layout_mode,
     )
 
     cmd = [

@@ -1,6 +1,9 @@
 """
 VOD Preview & Credit Estimator Router (0-credit free chat hype scan).
 """
+import asyncio
+import json
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -197,6 +200,125 @@ async def search_channels(q: str):
         pass
 
     _SEARCH_CACHE[query_str] = {"ts": now, "data": results}
+    return results
+
+
+_YT_SEARCH_CACHE: dict[str, dict] = {}
+
+FEATURED_YOUTUBE_SHOWS = [
+    {
+        "id": "yt_show_yard",
+        "channel": "The Yard",
+        "category": "podcast",
+        "query": "The Yard Podcast full episode",
+        "avatar_url": "",
+        "description": "Comedy & creator podcast",
+    },
+    {
+        "id": "yt_show_trashtaste",
+        "channel": "Trash Taste",
+        "category": "podcast",
+        "query": "Trash Taste Podcast full episode",
+        "avatar_url": "",
+        "description": "Anime, Japan & creator stories",
+    },
+    {
+        "id": "yt_show_theo",
+        "channel": "Theo Von",
+        "category": "podcast",
+        "query": "This Past Weekend Theo Von",
+        "avatar_url": "",
+        "description": "Longform comedy interviews",
+    },
+    {
+        "id": "yt_show_killtony",
+        "channel": "Kill Tony",
+        "category": "podcast",
+        "query": "KILL TONY full episode",
+        "avatar_url": "",
+        "description": "Live standup & roast moments",
+    },
+    {
+        "id": "yt_show_jre",
+        "channel": "PowerfulJRE",
+        "category": "podcast",
+        "query": "Joe Rogan Experience full episode",
+        "avatar_url": "",
+        "description": "Deep-dive longform interviews",
+    },
+    {
+        "id": "yt_show_diary",
+        "channel": "Diary Of A CEO",
+        "category": "podcast",
+        "query": "The Diary Of A CEO full episode",
+        "avatar_url": "",
+        "description": "Founder & creator conversations",
+    },
+]
+
+
+@router.get("/youtube/featured")
+async def list_featured_youtube():
+    """Return curated YouTube podcast & longform shows."""
+    return FEATURED_YOUTUBE_SHOWS
+
+
+@router.get("/youtube/search")
+async def search_youtube_videos(q: str):
+    """Search YouTube videos/podcasts via yt-dlp ytsearch6 (cached 120s)."""
+    query_str = (q or "").strip()
+    if len(query_str) < 2:
+        return []
+
+    key = query_str.lower()
+    now = time.time()
+    cached = _YT_SEARCH_CACHE.get(key)
+    if cached and now - cached["ts"] < 120.0:
+        return cached["data"]
+
+    def _run_yt_search() -> list[dict]:
+        cmd = [
+            "yt-dlp",
+            "--flat-playlist",
+            "--dump-single-json",
+            "--no-warnings",
+            f"ytsearch6:{query_str}",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        if res.returncode != 0 or not res.stdout.strip():
+            return []
+        data = json.loads(res.stdout)
+        entries = data.get("entries") or []
+        out: list[dict] = []
+        for entry in entries:
+            if not entry:
+                continue
+            vid_id = entry.get("id")
+            if not vid_id:
+                continue
+            thumbs = entry.get("thumbnails") or []
+            thumb_url = (thumbs[-1].get("url") if thumbs else None) or entry.get("thumbnail") or ""
+            out.append(
+                {
+                    "id": str(vid_id),
+                    "title": entry.get("title") or f"YouTube Video {vid_id}",
+                    "channel": entry.get("channel") or entry.get("uploader") or "YouTube",
+                    "duration_seconds": float(entry.get("duration") or 0),
+                    "url": entry.get("url")
+                    if str(entry.get("url", "")).startswith("http")
+                    else f"https://www.youtube.com/watch?v={vid_id}",
+                    "thumbnail": thumb_url,
+                }
+            )
+        return out
+
+    try:
+        results = await asyncio.to_thread(_run_yt_search)
+    except Exception:
+        results = []
+
+    if results:
+        _YT_SEARCH_CACHE[key] = {"ts": now, "data": results}
     return results
 
 

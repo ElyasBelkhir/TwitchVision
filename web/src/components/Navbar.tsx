@@ -23,7 +23,7 @@ export function Navbar({ user, onSignOut }: NavbarProps) {
 
   const navItems = [
     { href: "/", label: "New clip job", icon: PlusSquare },
-    { href: "/timeline", label: "Hype timeline", icon: Activity },
+    { href: "/timeline", label: "Jobs & activity", icon: Activity },
     { href: "/clips", label: "Clips & exports", icon: Film },
     { href: "/watchlist", label: "Connected channels", icon: Radio },
     { href: "/billing", label: "Credits & plans", icon: Coins },

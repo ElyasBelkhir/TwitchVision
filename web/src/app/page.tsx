@@ -82,7 +82,7 @@ const PIPELINE_STAGES = [
   { id: "ingest", label: "Ingest" },
   { id: "hype", label: "Hype Scan" },
   { id: "transcribe", label: "Transcribe" },
-  { id: "verify", label: "AI Judge" },
+  { id: "verify", label: "AI Ranker" },
   { id: "render", label: "1080p Render" },
 ];
 
@@ -253,7 +253,7 @@ export default function StudioPage() {
     } else if (cat === "irl") {
       setPreset("stories_takes");
       setTargetDurationRange("30-60");
-    } else if (cat === "podcast") {
+    } else if (cat === "youtube") {
       setPreset("stories_takes");
       setTargetDurationRange("60-90");
     }
@@ -353,7 +353,17 @@ export default function StudioPage() {
           />
         ) : (
           <div className="space-y-6">
-            {/* Primary Import & Config Card matching 1 · Import VOD.png */}
+            {/* Discovery Hotbar + Search + Categories (Top of Studio) */}
+            <TopChannelsBar
+              channels={channels}
+              loading={channelsLoading}
+              activeCategory={activeCategory}
+              onCategoryChange={handleCategoryChange}
+              onSelectChannel={handleSelectChannel}
+              onSelectVod={handleSelectVodUrl}
+            />
+
+            {/* Primary Import & Config Card */}
             <form
               onSubmit={handlePreview}
               className="rounded-[18px] border border-border-subtle bg-surface p-5 sm:p-6 space-y-5"
@@ -393,7 +403,7 @@ export default function StudioPage() {
                     ) : (
                       <Search className="h-4 w-4" />
                     )}
-                    <span>Analyze VOD</span>
+                    <span>Scan Hype Spikes</span>
                     <ArrowRight className="h-4 w-4" />
                   </button>
                 </div>
@@ -558,15 +568,15 @@ export default function StudioPage() {
 
                   <div>
                     <label className="mb-1.5 block text-[13px] font-medium text-text-secondary">
-                      AI Judge Tier
+                      Clip Quality AI
                     </label>
                     <select
                       value={aiMode}
                       onChange={(e) => setAiMode(e.target.value as AIMode)}
                       className="h-11 w-full rounded-[10px] border border-border-strong bg-surface-sunken px-3 text-xs text-text-primary"
                     >
-                      <option value="standard">Standard (Flash-Lite)</option>
-                      <option value="pro">Pro Judge (+2 credits)</option>
+                      <option value="standard">Fast &amp; Balanced</option>
+                      <option value="pro">Best Quality AI (+2 credits)</option>
                     </select>
                   </div>
 
@@ -633,17 +643,7 @@ export default function StudioPage() {
               </div>
             </form>
 
-            {/* Discovery Hotbar + Search + Categories */}
-            <TopChannelsBar
-              channels={channels}
-              loading={channelsLoading}
-              activeCategory={activeCategory}
-              onCategoryChange={handleCategoryChange}
-              onSelectChannel={handleSelectChannel}
-              onSelectVod={handleSelectVodUrl}
-            />
-
-            {/* Live Hype Timeline Preview (02-timeline layout) */}
+            {/* Live Hype Timeline Preview */}
             {preview && (
               <HypeTimeline
                 durationSeconds={preview.duration_seconds}

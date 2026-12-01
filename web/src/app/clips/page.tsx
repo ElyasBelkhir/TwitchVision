@@ -9,6 +9,9 @@ import {
   ChevronUp,
   Copy,
   Download,
+  ExternalLink,
+  Loader2,
+  Save,
   Scissors,
   Send,
   Share2,
@@ -18,8 +21,11 @@ import {
   fetchClips,
   fetchMe,
   getStoredToken,
+  LayoutMode,
+  rerenderClip,
   sendClipFeedback,
   sendClipToDiscord,
+  updateClipHookTitle,
   UserProfile,
 } from "@/lib/api";
 import { Navbar } from "@/components/Navbar";
@@ -27,7 +33,13 @@ import { AuthGate } from "@/components/AuthGate";
 import { TrimStudioModal } from "@/components/TrimStudioModal";
 
 type SortOption = "score" | "newest" | "duration";
-type LayoutMode = "cam_game" | "game_only" | "cam_only";
+
+function fmtPreset(p: string): string {
+  return p
+    .split("_")
+    .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ""))
+    .join(" ");
+}
 
 function fmtTime(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
@@ -45,18 +57,30 @@ export default function ClipsPage() {
   const [loading, setLoading] = useState(true);
 
   const [vodFilter, setVodFilter] = useState<string>("all");
+  const [streamerFilter, setStreamerFilter] = useState<string>("all");
+  const [presetFilter, setPresetFilter] = useState<string>("all");
   const [sortBy, setSortBy] = useState<SortOption>("score");
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [editingClip, setEditingClip] = useState<ClipItem | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedTranscriptId, setExpandedTranscriptId] = useState<string | null>(null);
   const [layoutMode, setLayoutMode] = useState<LayoutMode>("cam_game");
+  const [rerenderingLayout, setRerenderingLayout] = useState(false);
+
+  const [hookTitleDraft, setHookTitleDraft] = useState("");
+  const [savingHookTitle, setSavingHookTitle] = useState(false);
 
   const [showDiscord, setShowDiscord] = useState(false);
   const [discordUrl, setDiscordUrl] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
 
   useEffect(() => {
+    try {
+      const savedHook = localStorage.getItem("tv_discord_webhook");
+      if (savedHook) setDiscordUrl(savedHook);
+    } catch {
+      // ignore
+    }
     const token = getStoredToken();
     if (!token) {
       setLoading(false);
@@ -79,20 +103,46 @@ export default function ClipsPage() {
     return Array.from(unique);
   }, [clips]);
 
+  const streamerOptions = useMemo(() => {
+    const unique = new Set<string>();
+    for (const c of clips) {
+      if (c.streamer) unique.add(c.streamer);
+    }
+    return Array.from(unique).sort();
+  }, [clips]);
+
+  const presetOptions = useMemo(() => {
+    const unique = new Set<string>();
+    for (const c of clips) {
+      if (c.preset) unique.add(c.preset);
+    }
+    return Array.from(unique).sort();
+  }, [clips]);
+
   const filteredClips = useMemo(() => {
-    const base =
-      vodFilter === "all" ? clips : clips.filter((c) => c.vod_id === vodFilter);
+    const base = clips.filter((c) => {
+      if (vodFilter !== "all" && c.vod_id !== vodFilter) return false;
+      if (streamerFilter !== "all" && (c.streamer || "") !== streamerFilter) return false;
+      if (presetFilter !== "all" && (c.preset || "") !== presetFilter) return false;
+      return true;
+    });
     if (sortBy === "newest") return base;
     return [...base].sort((a, b) => {
       if (sortBy === "score") return b.overall_score - a.overall_score;
       return b.duration_seconds - a.duration_seconds;
     });
-  }, [clips, vodFilter, sortBy]);
+  }, [clips, vodFilter, streamerFilter, presetFilter, sortBy]);
 
   const activeClip = useMemo(() => {
     if (filteredClips.length === 0) return null;
     return filteredClips.find((c) => c.id === selectedClipId) || filteredClips[0];
   }, [filteredClips, selectedClipId]);
+
+  useEffect(() => {
+    if (activeClip) {
+      setHookTitleDraft(activeClip.hook_caption || `Clip #${activeClip.rank}`);
+    }
+  }, [activeClip?.id, activeClip?.hook_caption, activeClip?.rank]);
 
   const approvedCount = clips.filter((c) => c.user_feedback === 1).length;
   const skippedCount = clips.filter((c) => c.user_feedback === -1).length;
@@ -114,16 +164,63 @@ export default function ClipsPage() {
   }
 
   function handleCopyCaption(clip: ClipItem) {
-    const text = clip.hook_caption || `Clip #${clip.rank}`;
+    const text = hookTitleDraft.trim() || clip.hook_caption || `Clip #${clip.rank}`;
     navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedId(clip.id);
     setTimeout(() => setCopiedId((prev) => (prev === clip.id ? null : prev)), 2000);
+  }
+
+  async function handleSaveHookTitle() {
+    if (!activeClip || !hookTitleDraft.trim()) return;
+    setSavingHookTitle(true);
+    setStatusMsg("");
+    try {
+      const updated = await updateClipHookTitle(activeClip.id, hookTitleDraft.trim());
+      setClips((prev) =>
+        prev.map((c) =>
+          c.id === activeClip.id ? { ...c, hook_caption: updated.hook_caption } : c
+        )
+      );
+      setStatusMsg("Hook title saved.");
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Failed to save hook title");
+    } finally {
+      setSavingHookTitle(false);
+    }
+  }
+
+  async function handleApplyLayout(mode: LayoutMode) {
+    if (!activeClip) return;
+    setRerenderingLayout(true);
+    setStatusMsg("");
+    try {
+      await rerenderClip(activeClip.id, {
+        start_time: activeClip.start_time,
+        end_time: activeClip.end_time,
+        hook_caption: hookTitleDraft.trim() || activeClip.hook_caption,
+        caption_style: activeClip.caption_style || "bold_yellow",
+        show_hook_banner: false,
+        layout_mode: mode,
+      });
+      setStatusMsg(
+        `Re-rendering clip in "${mode === "cam_game" ? "Cam + game" : mode === "game_only" ? "Game only" : "Cam only"}" layout — refresh in ~20s.`
+      );
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Layout re-render failed");
+    } finally {
+      setRerenderingLayout(false);
+    }
   }
 
   async function handleDiscordSend(clipId: string) {
     if (!discordUrl.trim()) return;
     setStatusMsg("");
     try {
+      try {
+        localStorage.setItem("tv_discord_webhook", discordUrl.trim());
+      } catch {
+        // ignore
+      }
       await sendClipToDiscord(clipId, discordUrl.trim());
       setStatusMsg("Sent clip to Discord!");
       setShowDiscord(false);
@@ -132,10 +229,61 @@ export default function ClipsPage() {
     }
   }
 
-  function handleStubExport(platform: string) {
-    setStatusMsg(
-      `${platform} direct export coming soon — use Download MP4 or Discord webhook meanwhile.`
-    );
+  function handleSendToPlatform(platform: "youtube" | "tiktok" | "instagram", clip: ClipItem) {
+    const title = hookTitleDraft.trim() || clip.hook_caption || `Clip #${clip.rank}`;
+    navigator.clipboard?.writeText(title).catch(() => {});
+
+    // Trigger MP4 download so it's ready to drag into the creator studio
+    const a = document.createElement("a");
+    a.href = clip.video_url;
+    a.download = `clip_${clip.rank}.mp4`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+
+    const urls = {
+      youtube: "https://studio.youtube.com/channel/UC/videos/upload",
+      tiktok: "https://www.tiktok.com/creator-center/upload",
+      instagram: "https://www.instagram.com/",
+    };
+    const labels = {
+      youtube: "YouTube Shorts",
+      tiktok: "TikTok",
+      instagram: "Instagram Reels",
+    };
+    window.open(urls[platform], "_blank", "noopener,noreferrer");
+    setStatusMsg(`Copied hook title & started MP4 download for ${labels[platform]}.`);
+  }
+
+  async function handleShareClip(clip: ClipItem) {
+    const title = hookTitleDraft.trim() || clip.hook_caption || `Clip #${clip.rank}`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title, url: clip.video_url });
+        return;
+      } catch {
+        // fallback to clipboard
+      }
+    }
+    navigator.clipboard?.writeText(clip.video_url).catch(() => {});
+    setStatusMsg("Copied clip video link to clipboard.");
+  }
+
+  function handleExportApproved() {
+    const approved = filteredClips.filter((c) => c.user_feedback === 1);
+    const targets = approved.length > 0 ? approved : activeClip ? [activeClip] : [];
+    if (targets.length === 0) return;
+    targets.forEach((clip, idx) => {
+      setTimeout(() => {
+        const a = document.createElement("a");
+        a.href = clip.video_url;
+        a.download = `${clip.streamer || clip.vod_id}_clip_${clip.rank}.mp4`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }, idx * 250);
+    });
+    setStatusMsg(`Downloading ${targets.length} clip${targets.length === 1 ? "" : "s"}...`);
   }
 
   return (
@@ -166,6 +314,34 @@ export default function ClipsPage() {
           <div className="flex flex-wrap items-center gap-2.5">
             {clips.length > 0 && (
               <>
+                {streamerOptions.length > 0 && (
+                  <select
+                    value={streamerFilter}
+                    onChange={(e) => setStreamerFilter(e.target.value)}
+                    className="h-10 rounded-[10px] border border-border-strong bg-surface-sunken px-3 text-xs text-text-secondary"
+                  >
+                    <option value="all">All Streamers</option>
+                    {streamerOptions.map((st) => (
+                      <option key={st} value={st}>
+                        @{st}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {presetOptions.length > 0 && (
+                  <select
+                    value={presetFilter}
+                    onChange={(e) => setPresetFilter(e.target.value)}
+                    className="h-10 rounded-[10px] border border-border-strong bg-surface-sunken px-3 text-xs text-text-secondary"
+                  >
+                    <option value="all">All Presets</option>
+                    {presetOptions.map((pr) => (
+                      <option key={pr} value={pr}>
+                        {fmtPreset(pr)}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <select
                   value={vodFilter}
                   onChange={(e) => setVodFilter(e.target.value)}
@@ -192,11 +368,11 @@ export default function ClipsPage() {
 
             <button
               type="button"
-              onClick={() => handleStubExport(`Batch (${approvedCount} approved)`)}
+              onClick={handleExportApproved}
               className="inline-flex h-10 items-center gap-2 rounded-[10px] bg-hype px-4 text-xs font-semibold text-bg transition hover:opacity-90"
             >
               <Share2 className="h-3.5 w-3.5" />
-              <span>Export {approvedCount} approved</span>
+              <span>Export {approvedCount > 0 ? `${approvedCount} approved` : "clip"}</span>
             </button>
           </div>
         </div>
@@ -318,7 +494,7 @@ export default function ClipsPage() {
             {/* Right Column: Inspector & Send To Panel */}
             {activeClip && (
               <div className="space-y-5 rounded-[18px] border border-border-subtle bg-surface p-5">
-                {/* Title / Hook Caption */}
+                {/* Editable Hook Title */}
                 <div>
                   <div className="mb-1.5 flex items-center justify-between">
                     <span className="text-[13px] font-medium text-text-secondary">
@@ -343,8 +519,32 @@ export default function ClipsPage() {
                       )}
                     </button>
                   </div>
-                  <div className="rounded-[10px] border border-border-strong bg-surface-sunken px-3 py-2.5 text-sm font-medium text-text-primary">
-                    {activeClip.hook_caption || `Clip #${activeClip.rank}`}
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={hookTitleDraft}
+                      onChange={(e) => setHookTitleDraft(e.target.value)}
+                      placeholder={`Clip #${activeClip.rank}`}
+                      className="flex-1 rounded-[10px] border border-border-strong bg-surface-sunken px-3 py-2 text-sm font-medium text-text-primary focus:border-hype focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveHookTitle}
+                      disabled={
+                        savingHookTitle ||
+                        !hookTitleDraft.trim() ||
+                        hookTitleDraft.trim() === (activeClip.hook_caption || "")
+                      }
+                      className="inline-flex items-center gap-1 rounded-[10px] border border-border-strong px-3 text-xs font-semibold text-text-primary transition hover:border-hype hover:text-hype disabled:opacity-40"
+                      title="Save hook title"
+                    >
+                      {savingHookTitle ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Save className="h-3.5 w-3.5" />
+                      )}
+                      <span>Save</span>
+                    </button>
                   </div>
                   {activeClip.proof_of_humor && (
                     <p className="mt-2 text-xs leading-relaxed text-text-muted">
@@ -416,8 +616,19 @@ export default function ClipsPage() {
 
                 {/* Layout Segmented Control */}
                 <div>
-                  <div className="mb-1.5 text-[13px] font-medium text-text-secondary">
-                    Layout
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="text-[13px] font-medium text-text-secondary">
+                      Layout
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleApplyLayout(layoutMode)}
+                      disabled={rerenderingLayout}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-hype hover:underline disabled:opacity-50"
+                    >
+                      {rerenderingLayout && <Loader2 className="h-3 w-3 animate-spin" />}
+                      <span>Apply Layout (1 credit)</span>
+                    </button>
                   </div>
                   <div className="grid grid-cols-3 rounded-[10px] bg-surface-sunken p-1 text-xs">
                     {[
@@ -428,14 +639,7 @@ export default function ClipsPage() {
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => {
-                          setLayoutMode(opt.id);
-                          if (opt.id !== "cam_game") {
-                            setStatusMsg(
-                              `${opt.label} layout preset coming soon — current render uses Cam + game.`
-                            );
-                          }
-                        }}
+                        onClick={() => setLayoutMode(opt.id)}
                         className={`h-8 rounded-[8px] font-medium transition ${
                           layoutMode === opt.id
                             ? "bg-surface-selected text-text-primary"
@@ -450,30 +654,43 @@ export default function ClipsPage() {
 
                 {/* Send to 2x2 Grid */}
                 <div>
-                  <div className="mb-2 text-[13px] font-medium text-text-secondary">
-                    Send to
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="text-[13px] font-medium text-text-secondary">
+                      Send to
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleShareClip(activeClip)}
+                      className="inline-flex items-center gap-1 text-[11px] text-text-muted hover:text-text-primary"
+                    >
+                      <Share2 className="h-3 w-3" />
+                      <span>Copy Link</span>
+                    </button>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={() => handleStubExport("YouTube Shorts")}
-                      className="h-10 rounded-[10px] border border-hype/40 bg-hype-tint text-xs font-medium text-text-primary hover:border-hype"
+                      onClick={() => handleSendToPlatform("youtube", activeClip)}
+                      className="inline-flex h-10 items-center justify-center gap-1 rounded-[10px] border border-hype/40 bg-hype-tint text-xs font-medium text-text-primary hover:border-hype"
                     >
-                      YouTube Shorts
+                      <span>YouTube Shorts</span>
+                      <ExternalLink className="h-3 w-3 opacity-70" />
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleStubExport("TikTok")}
-                      className="h-10 rounded-[10px] border border-hype/40 bg-hype-tint text-xs font-medium text-text-primary hover:border-hype"
+                      onClick={() => handleSendToPlatform("tiktok", activeClip)}
+                      className="inline-flex h-10 items-center justify-center gap-1 rounded-[10px] border border-hype/40 bg-hype-tint text-xs font-medium text-text-primary hover:border-hype"
                     >
-                      TikTok
+                      <span>TikTok</span>
+                      <ExternalLink className="h-3 w-3 opacity-70" />
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleStubExport("Instagram Reels")}
-                      className="h-10 rounded-[10px] border border-border-strong text-xs font-medium text-text-secondary hover:text-text-primary"
+                      onClick={() => handleSendToPlatform("instagram", activeClip)}
+                      className="inline-flex h-10 items-center justify-center gap-1 rounded-[10px] border border-border-strong text-xs font-medium text-text-secondary hover:text-text-primary"
                     >
-                      Instagram Reels
+                      <span>Instagram Reels</span>
+                      <ExternalLink className="h-3 w-3 opacity-70" />
                     </button>
                     <a
                       href={activeClip.video_url}

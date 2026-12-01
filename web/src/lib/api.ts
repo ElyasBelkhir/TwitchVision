@@ -48,6 +48,9 @@ export interface ClipItem {
   id: string;
   job_id: string;
   vod_id: string;
+  streamer?: string;
+  vod_title?: string;
+  preset?: string;
   rank: number;
   start_time: number;
   end_time: number;
@@ -66,7 +69,26 @@ export interface ClipItem {
 }
 
 export type ClipLengthRange = "15-30" | "30-60" | "60-90";
-export type ChannelCategory = "all" | "irl" | "gaming" | "podcast";
+export type ChannelCategory = "all" | "irl" | "gaming" | "youtube";
+export type LayoutMode = "cam_game" | "game_only" | "cam_only";
+
+export interface YouTubeShow {
+  id: string;
+  channel: string;
+  category: string;
+  query: string;
+  avatar_url: string;
+  description: string;
+}
+
+export interface YouTubeSearchResult {
+  id: string;
+  title: string;
+  channel: string;
+  duration_seconds: number;
+  url: string;
+  thumbnail: string;
+}
 
 export interface TopChannel {
   login: string;
@@ -235,6 +257,13 @@ export async function startCheckout(product_key: string) {
   });
 }
 
+export async function updateClipHookTitle(clipId: string, hook_caption: string) {
+  return apiFetch<{ id: string; hook_caption: string }>(`/v1/clips/${clipId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ hook_caption }),
+  });
+}
+
 export async function rerenderClip(
   clipId: string,
   payload: {
@@ -243,12 +272,15 @@ export async function rerenderClip(
     hook_caption?: string;
     caption_style: CaptionStyle;
     show_hook_banner: boolean;
+    layout_mode?: LayoutMode;
   }
 ) {
-  return apiFetch<{ status: string; clip_id: string; caption_style: CaptionStyle }>(
-    `/v1/clips/${clipId}/rerender`,
-    { method: "POST", body: JSON.stringify(payload) }
-  );
+  return apiFetch<{
+    status: string;
+    clip_id: string;
+    caption_style: CaptionStyle;
+    layout_mode?: LayoutMode;
+  }>(`/v1/clips/${clipId}/rerender`, { method: "POST", body: JSON.stringify(payload) });
 }
 
 export async function sendClipToDiscord(clipId: string, webhook_url: string) {
@@ -286,6 +318,16 @@ export async function fetchTopChannels() {
 export async function searchChannels(query: string) {
   return apiFetch<StreamerSearchResult[]>(
     `/v1/vods/search?q=${encodeURIComponent(query.trim())}`
+  );
+}
+
+export async function fetchFeaturedYouTube() {
+  return apiFetch<YouTubeShow[]>("/v1/vods/youtube/featured");
+}
+
+export async function searchYouTubeVideos(query: string) {
+  return apiFetch<YouTubeSearchResult[]>(
+    `/v1/vods/youtube/search?q=${encodeURIComponent(query.trim())}`
   );
 }
 

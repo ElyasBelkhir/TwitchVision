@@ -265,6 +265,7 @@ async def _run_rerender_async(
     hook_caption: str,
     caption_style: str,
     show_hook_banner: bool,
+    layout_mode: str = "cam_game",
 ) -> None:
     import tempfile
 
@@ -327,6 +328,7 @@ async def _run_rerender_async(
                 enable_captions=style != CaptionStyle.NONE,
                 caption_style=style,
                 show_hook_banner=show_hook_banner,
+                layout_mode=layout_mode,
             )
             r2_key = f"clips/{user.id}/{job.id}/{mp4_path.name}"
             storage.upload_file(mp4_path, r2_key, content_type="video/mp4")
@@ -352,10 +354,17 @@ def rerender_clip_job(
     hook_caption: str,
     caption_style: str,
     show_hook_banner: bool,
+    layout_mode: str = "cam_game",
 ) -> None:
     """Modal entrypoint to trim & re-render an existing clip."""
     asyncio.run(
         _run_rerender_async(
-            clip_id, start_time, end_time, hook_caption, caption_style, show_hook_banner
+            clip_id,
+            start_time,
+            end_time,
+            hook_caption,
+            caption_style,
+            show_hook_banner,
+            layout_mode,
         )
     )

@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db import get_db
-from api.models_db import Clip, Job, User
+from api.models_db import Clip, Job, User, VodCache
 from api.routers.auth import get_current_user
 from api.services.credits import InsufficientCreditsError, reserve_credits
 from api.services.notifications import send_discord_clip_webhook
@@ -29,12 +29,17 @@ class FeedbackRequest(BaseModel):
     rating: int  # 1 or -1
 
 
+class UpdateClipRequest(BaseModel):
+    hook_caption: str = Field(min_length=1, max_length=240)
+
+
 class RerenderRequest(BaseModel):
     start_time: float = Field(ge=0.0)
     end_time: float = Field(gt=0.0)
     hook_caption: Optional[str] = None
     caption_style: CaptionStyle = CaptionStyle.BOLD_YELLOW
     show_hook_banner: bool = False
+    layout_mode: str = "cam_game"
 
 
 class DiscordPushRequest(BaseModel):
@@ -48,12 +53,21 @@ def _dispatch_rerender(
     hook_caption: str,
     caption_style: str,
     show_hook_banner: bool,
+    layout_mode: str = "cam_game",
 ) -> None:
     try:
         import modal
 
         fn = modal.Function.from_name("twitchvision-worker", "rerender_clip_job")
-        fn.spawn(clip_id, start_time, end_time, hook_caption, caption_style, show_hook_banner)
+        fn.spawn(
+            clip_id,
+            start_time,
+            end_time,
+            hook_caption,
+            caption_style,
+            show_hook_banner,
+            layout_mode,
+        )
     except Exception:
         pass
 
@@ -64,11 +78,17 @@ async def list_clips(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    stmt = select(Clip).where(Clip.user_id == user.id).order_by(Clip.created_at.desc())
+    stmt = (
+        select(Clip, Job.preset, VodCache.channel, VodCache.title)
+        .outerjoin(Job, Clip.job_id == Job.id)
+        .outerjoin(VodCache, Clip.vod_id == VodCache.vod_id)
+        .where(Clip.user_id == user.id)
+        .order_by(Clip.created_at.desc())
+    )
     if job_id:
         stmt = stmt.where(Clip.job_id == job_id)
     res = await db.execute(stmt)
-    clips = res.scalars().all()
+    rows = res.all()
     storage = R2Storage()
 
     return [
@@ -76,6 +96,9 @@ async def list_clips(
             "id": c.id,
             "job_id": c.job_id,
             "vod_id": c.vod_id,
+            "streamer": channel or "",
+            "vod_title": title or "",
+            "preset": preset or "",
             "rank": c.rank,
             "start_time": c.start_time,
             "end_time": c.end_time,
@@ -91,7 +114,7 @@ async def list_clips(
             "thumbnail_url": storage.presigned_url(c.thumbnail_r2_key) if c.thumbnail_r2_key else None,
             "user_feedback": c.user_feedback,
         }
-        for c in clips
+        for c, preset, channel, title in rows
     ]
 
 
@@ -113,6 +136,23 @@ async def submit_feedback(
     return {"clip_id": clip.id, "user_feedback": clip.user_feedback}
 
 
+@router.patch("/{clip_id}")
+async def update_clip(
+    clip_id: str,
+    body: UpdateClipRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Update a clip's editable metadata (e.g. hook title) without re-rendering."""
+    res = await db.execute(select(Clip).where(Clip.id == clip_id, Clip.user_id == user.id))
+    clip = res.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    clip.hook_caption = body.hook_caption.strip()
+    await db.commit()
+    return {"id": clip.id, "hook_caption": clip.hook_caption}
+
+
 @router.post("/{clip_id}/rerender")
 async def rerender_clip(
     clip_id: str,
@@ -121,9 +161,11 @@ async def rerender_clip(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Trim & re-render an existing clip with updated bounds or caption style (1 credit)."""
+    """Trim & re-render an existing clip with updated bounds, layout, or caption style (1 credit)."""
     if body.end_time - body.start_time < 5.0 or body.end_time - body.start_time > 60.0:
         raise HTTPException(status_code=400, detail="Clip duration must be between 5s and 60s")
+    if body.layout_mode not in ("cam_game", "game_only", "cam_only"):
+        raise HTTPException(status_code=400, detail="Invalid layout_mode")
 
     res = await db.execute(select(Clip).where(Clip.id == clip_id, Clip.user_id == user.id))
     clip = res.scalar_one_or_none()
@@ -158,8 +200,14 @@ async def rerender_clip(
         new_caption,
         body.caption_style.value,
         body.show_hook_banner,
+        body.layout_mode,
     )
-    return {"status": "rerendering", "clip_id": clip.id, "caption_style": clip.caption_style}
+    return {
+        "status": "rerendering",
+        "clip_id": clip.id,
+        "caption_style": clip.caption_style,
+        "layout_mode": body.layout_mode,
+    }
 
 
 @router.post("/{clip_id}/discord")

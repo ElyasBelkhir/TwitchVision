@@ -26,7 +26,7 @@ const PLANS = [
     name: "Pro Clipper",
     price: "$39/mo",
     credits: "500 credits / mo",
-    features: ["Up to 12h videos & VODs", "Pro AI Judge (3.5 Flash)", "Priority queue", "30-day storage"],
+    features: ["Up to 12h videos & VODs", "Best Quality AI Clipping", "Priority queue", "30-day storage"],
   },
 ];
 
