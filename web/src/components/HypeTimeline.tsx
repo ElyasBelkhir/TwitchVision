@@ -1,12 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { Play } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { ExternalLink, Play } from "lucide-react";
 import { HypeMoment } from "@/lib/api";
 
 interface HypeTimelineProps {
   durationSeconds: number;
   moments: HypeMoment[];
+  vodId?: string;
   title?: string;
   channel?: string;
   isLive?: boolean;
@@ -20,13 +21,28 @@ function fmtHMS(sec: number): string {
   return `${h}:${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
 }
 
+function fmtTwitchTime(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  return `${h}h${m}m${rem}s`;
+}
+
 export function HypeTimeline({
   durationSeconds,
   moments,
+  vodId,
   title = "VOD Preview",
   channel = "Twitch",
   isLive = false,
 }: HypeTimelineProps) {
+  const [playerActive, setPlayerActive] = useState(false);
+  const [hostname, setHostname] = useState("localhost");
+
+  useEffect(() => {
+    setHostname(window.location.hostname || "localhost");
+  }, []);
   const rankedMoments = useMemo(
     () =>
       moments
@@ -46,6 +62,34 @@ export function HypeTimeline({
   const selected = moments[selectedIdx] || moments[0] || null;
   const selectedRank =
     rankedMoments.findIndex((r) => r.origIdx === selectedIdx) + 1 || 1;
+
+  const startSec = selected ? Math.max(0, Math.floor(selected.start_time)) : 0;
+  const isYt = Boolean(vodId && vodId.startsWith("yt_"));
+  const embedUrl = useMemo(() => {
+    if (isYt && vodId) {
+      const ytId = vodId.slice(3);
+      return `https://www.youtube.com/embed/${ytId}?start=${startSec}&autoplay=1`;
+    }
+    if (vodId && /^\d+$/.test(vodId)) {
+      return `https://player.twitch.tv/?video=v${vodId}&time=${fmtTwitchTime(startSec)}&parent=${encodeURIComponent(hostname)}&autoplay=true`;
+    }
+    if (channel && channel !== "Twitch") {
+      return `https://player.twitch.tv/?channel=${encodeURIComponent(channel)}&parent=${encodeURIComponent(hostname)}`;
+    }
+    return null;
+  }, [isYt, vodId, startSec, hostname, channel]);
+
+  const externalUrl = useMemo(() => {
+    if (isYt && vodId) {
+      return `https://www.youtube.com/watch?v=${vodId.slice(3)}&t=${startSec}s`;
+    }
+    if (vodId && /^\d+$/.test(vodId)) {
+      return `https://www.twitch.tv/videos/${vodId}?t=${fmtTwitchTime(startSec)}`;
+    }
+    return channel && channel !== "Twitch"
+      ? `https://www.twitch.tv/${encodeURIComponent(channel)}`
+      : null;
+  }, [isYt, vodId, startSec, channel]);
 
   // Build 76 evenly-spaced timeline buckets across safeDur
   const buckets = useMemo(() => {
@@ -106,7 +150,7 @@ export function HypeTimeline({
     <div className="space-y-5">
       {/* Upper 2-Column Split: Preview Panel + Top Moments */}
       <div className="grid gap-5 lg:grid-cols-[1fr_360px]">
-        {/* Left: VOD Preview Surface */}
+        {/* Left: Interactive Moment Player */}
         <div className="relative flex min-h-[340px] flex-col justify-between overflow-hidden rounded-[18px] border border-border-subtle bg-surface p-5">
           <div className="flex items-center justify-between gap-3">
             {selected && (
@@ -114,45 +158,80 @@ export function HypeTimeline({
                 #{selectedRank} · {fmtHMS(selected.peak_time)}
               </span>
             )}
-            {isLive && (
-              <span className="rounded-full border border-red-500/40 bg-red-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold uppercase text-red-400">
-                LIVE
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              {isLive && (
+                <span className="rounded-full border border-red-500/40 bg-red-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold uppercase text-red-400">
+                  LIVE
+                </span>
+              )}
+              {externalUrl && (
+                <a
+                  href={externalUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-full border border-border-strong px-2.5 py-1 text-[11px] font-medium text-text-secondary transition hover:border-hype hover:text-text-primary"
+                >
+                  <span>Open at {fmtHMS(startSec)}</span>
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+            </div>
           </div>
 
-          <div className="my-8 flex flex-col items-center justify-center text-center">
-            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-surface-selected text-text-primary">
-              <Play className="ml-0.5 h-5 w-5 fill-current" />
+          {playerActive && embedUrl ? (
+            <div className="my-3 overflow-hidden rounded-[12px] border border-border-subtle bg-black">
+              <iframe
+                key={embedUrl}
+                src={embedUrl}
+                title={title}
+                allow="autoplay; fullscreen"
+                allowFullScreen
+                className="h-[270px] w-full"
+              />
             </div>
-            {selected && (
-              <div className="mt-4 space-y-1.5">
-                <div className="font-mono text-xs text-text-secondary">
-                  {fmtHMS(selected.start_time)} – {fmtHMS(selected.end_time)} ·{" "}
-                  <span className="text-hype">
-                    {selected.velocity_zscore > 0
-                      ? `${selected.velocity_zscore.toFixed(1)}z spike`
-                      : `${Math.round((selected.composite_score || 0.7) * 100)} heatmap`}
-                  </span>
-                </div>
-                {selected.top_emotes.length > 0 && (
-                  <div className="flex flex-wrap justify-center gap-1.5">
-                    {selected.top_emotes.slice(0, 4).map((em) => (
-                      <span
-                        key={em}
-                        className="rounded-full border border-hype/30 bg-hype-tint px-2 py-0.5 font-mono text-[11px] text-hype"
-                      >
-                        {em}
-                      </span>
-                    ))}
+          ) : (
+            <div className="my-6 flex flex-col items-center justify-center text-center">
+              <button
+                type="button"
+                onClick={() => embedUrl && setPlayerActive(true)}
+                disabled={!embedUrl}
+                className="group flex h-14 w-14 items-center justify-center rounded-full bg-hype text-bg transition hover:scale-105 disabled:opacity-50"
+                title={embedUrl ? `Watch moment at ${fmtHMS(startSec)}` : "Select a moment"}
+              >
+                <Play className="ml-0.5 h-5 w-5 fill-current" />
+              </button>
+              <span className="mt-2.5 text-xs font-semibold text-text-primary">
+                {embedUrl ? `Watch Moment at ${fmtHMS(startSec)}` : "Select a moment"}
+              </span>
+              {selected && (
+                <div className="mt-2 space-y-1.5">
+                  <div className="font-mono text-xs text-text-secondary">
+                    {fmtHMS(selected.start_time)} – {fmtHMS(selected.end_time)} ·{" "}
+                    <span className="text-hype">
+                      {selected.velocity_zscore > 0
+                        ? `${selected.velocity_zscore.toFixed(1)}z spike`
+                        : `${Math.round((selected.composite_score || 0.7) * 100)} heatmap`}
+                    </span>
                   </div>
-                )}
-              </div>
-            )}
-          </div>
+                  {selected.top_emotes.length > 0 && (
+                    <div className="flex flex-wrap justify-center gap-1.5">
+                      {selected.top_emotes.slice(0, 4).map((em) => (
+                        <span
+                          key={em}
+                          className="rounded-full border border-hype/30 bg-hype-tint px-2 py-0.5 font-mono text-[11px] text-hype"
+                        >
+                          {em}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex items-center justify-between gap-3 font-mono text-xs text-text-muted">
-            <span className="truncate">[VOD preview] · {title}</span>
+            <span className="truncate">{title}</span>
             <span className="shrink-0">
               {channel} · {fmtHMS(safeDur)}
             </span>
