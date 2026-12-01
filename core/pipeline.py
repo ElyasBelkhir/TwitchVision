@@ -7,6 +7,8 @@ Includes:
 - Structured PipelineEvalReport saved for observability & tuning
 """
 import json
+import logging
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Callable, List, Optional
@@ -45,7 +47,9 @@ from core.ranker import (
     verify_and_rank_clips,
 )
 from core.render import render_vertical_clip
-from core.transcribe import transcribe_audio_file
+from core.transcribe import InvalidMediaError, transcribe_audio_file
+
+logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[PipelineProgress], None]
 
@@ -205,13 +209,38 @@ def run_clipping_pipeline(
                     if is_story
                     else min(55.0 if target_duration_range == "30-60" else 35.0, max(20.0, m.end_time - m.start_time))
                 )
-                win_audio = extract_audio_mp3(
-                    audio_src,
-                    work_dir / f"win_{idx}.mp3",
-                    start_time=win_start,
-                    duration=dur,
-                )
-                win_segs = transcribe_audio_file(win_audio, offset_seconds=win_start)
+                audio_out = work_dir / f"win_{idx}.mp3"
+                win_segs = None
+                sources = [s for s in (audio_src, meta.hls_low_url) if s]
+                # Deduplicate while preserving order
+                unique_sources = list(dict.fromkeys(sources))
+
+                for src_idx, src in enumerate(unique_sources):
+                    try:
+                        win_audio = extract_audio_mp3(
+                            src,
+                            audio_out,
+                            start_time=win_start,
+                            duration=dur,
+                        )
+                        win_segs = transcribe_audio_file(win_audio, offset_seconds=win_start)
+                        break
+                    except (InvalidMediaError, RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
+                        logger.warning(
+                            "Skipping/retrying moment %d (%.1fs-%.1fs) from source %d/%d: %s",
+                            idx,
+                            win_start,
+                            win_start + dur,
+                            src_idx + 1,
+                            len(unique_sources),
+                            exc,
+                        )
+                        audio_out.unlink(missing_ok=True)
+                        win_segs = None
+
+                if win_segs is None:
+                    return None
+
                 win_words = [w for s in win_segs for w in s.words]
                 cand = CandidateWindow(
                     candidate_id=idx,
@@ -226,9 +255,14 @@ def run_clipping_pipeline(
 
             if top_moments:
                 with ThreadPoolExecutor(max_workers=min(4, len(top_moments))) as pool:
-                    for win_segs, cand in pool.map(_transcribe_moment, enumerate(top_moments)):
+                    for item in pool.map(_transcribe_moment, enumerate(top_moments)):
+                        if item is None:
+                            continue
+                        win_segs, cand = item
                         segments.extend(win_segs)
                         candidates.append(cand)
+                if not candidates:
+                    raise RuntimeError("All hype moment audio windows failed or were muted.")
 
         if segments and candidates:
             all_words = [w for s in segments for w in s.words]
@@ -258,17 +292,30 @@ def run_clipping_pipeline(
 
             max_proxy = 95.0 if target_duration_range == "60-90" else 60.0
 
-            def _fetch_proxy(c: CandidateWindow) -> None:
+            def _fetch_proxy(c: CandidateWindow) -> bool:
                 dur = min(max_proxy, max(15.0, c.end_time - c.start_time))
                 proxy_path = work_dir / f"proxy_{c.candidate_id}.mp4"
-                extract_hls_segment(low_url, proxy_path, c.start_time, dur, reencode_low_res=True)
-                c.proxy_clip_path = str(proxy_path)
+                try:
+                    extract_hls_segment(low_url, proxy_path, c.start_time, dur, reencode_low_res=True)
+                    if not proxy_path.exists() or proxy_path.stat().st_size < 1024:
+                        logger.warning("Proxy segment too small for candidate %d; skipping.", c.candidate_id)
+                        return False
+                    c.proxy_clip_path = str(proxy_path)
+                    return True
+                except Exception as exc:
+                    logger.warning("Proxy extraction failed for candidate %d; skipping: %s", c.candidate_id, exc)
+                    proxy_path.unlink(missing_ok=True)
+                    return False
 
             with ThreadPoolExecutor(max_workers=min(4, len(batch))) as pool:
-                list(pool.map(_fetch_proxy, batch))
+                ok_flags = list(pool.map(_fetch_proxy, batch))
+
+            valid_batch = [c for c, ok in zip(batch, ok_flags, strict=True) if ok]
+            if not valid_batch:
+                return []
 
             return verify_and_rank_clips(
-                candidates=batch,
+                candidates=valid_batch,
                 preset=preset,
                 custom_prompt=custom_prompt,
                 ai_mode=ai_mode,

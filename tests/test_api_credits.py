@@ -78,12 +78,29 @@ async def test_auth_starter_credits_and_job_reservation(test_client):
     me_resp = await client.get("/v1/auth/me", headers=headers)
     assert me_resp.json()["credit_balance"] == 3
 
-    # 4. Second job requiring 7 credits fails with 402 Insufficient Credits
-    fail_resp = await client.post(
+    # 3.5. Idempotency: resubmitting the exact same active job returns the existing job without double-charging
+    dup_resp = await client.post(
         "/v1/jobs",
         headers=headers,
         json={
             "vod_url": "https://www.twitch.tv/videos/1234567890",
+            "vod_duration_seconds": 3600,
+            "ai_mode": "standard",
+            "scan_mode": "preset_hype",
+            "max_clips": 3,
+        },
+    )
+    assert dup_resp.status_code == 201
+    assert dup_resp.json()["id"] == job["id"]
+    me_after_dup = await client.get("/v1/auth/me", headers=headers)
+    assert me_after_dup.json()["credit_balance"] == 3
+
+    # 4. Second distinct job requiring 7 credits fails with 402 Insufficient Credits
+    fail_resp = await client.post(
+        "/v1/jobs",
+        headers=headers,
+        json={
+            "vod_url": "https://www.twitch.tv/videos/9999999999",
             "vod_duration_seconds": 3600,
             "ai_mode": "standard",
             "scan_mode": "preset_hype",

@@ -101,6 +101,41 @@ async def create_job(
     except TierLimitExceededError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
 
+    # Idempotency: return existing active (non-stale) job for identical user + VOD + settings
+    dup_res = await db.execute(
+        select(Job)
+        .where(
+            Job.user_id == user.id,
+            Job.vod_id == vod_id,
+            Job.status.in_([JobStatus.QUEUED.value, JobStatus.RUNNING.value]),
+            Job.preset == body.preset.value,
+            Job.ai_mode == body.ai_mode.value,
+            Job.scan_mode == body.scan_mode.value,
+            Job.target_duration_range == body.target_duration_range.value,
+            Job.max_clips == body.max_clips,
+            Job.enable_captions == body.enable_captions,
+            Job.custom_prompt == body.custom_prompt,
+            Job.lookback_minutes == body.lookback_minutes,
+        )
+        .order_by(Job.created_at.desc())
+        .limit(1)
+    )
+    existing_job = dup_res.scalar_one_or_none()
+    if existing_job is not None:
+        await _expire_stale_jobs([existing_job], db)
+        if existing_job.status in (JobStatus.QUEUED.value, JobStatus.RUNNING.value):
+            return JobResponse(
+                id=existing_job.id,
+                vod_id=existing_job.vod_id,
+                vod_url=existing_job.vod_url,
+                status=existing_job.status,
+                stage=existing_job.stage,
+                progress_percent=existing_job.progress_percent,
+                credits_reserved=existing_job.credits_reserved,
+                credits_charged=existing_job.credits_charged,
+                error_message=existing_job.error_message,
+            )
+
     cache_res = await db.execute(select(VodCache).where(VodCache.vod_id == vod_id))
     cached = cache_res.scalar_one_or_none()
     has_cached_transcript = bool(cached and cached.transcript_r2_key and not body.lookback_minutes)

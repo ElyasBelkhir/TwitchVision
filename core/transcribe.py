@@ -2,16 +2,26 @@
 Stage 2A: Groq Whisper Large v3 Turbo Transcription + Word-Level Timestamps
 Includes automatic chunking under 24 MB and annotated transcript formatting for Stage 2 LLM discovery.
 """
+import logging
+import random
 import subprocess
+import time
 from pathlib import Path
 from typing import List
 
-from groq import Groq
+from groq import APIConnectionError, BadRequestError, Groq, InternalServerError, RateLimitError
 
 from core.config import get_settings
 from core.models import HypeMoment, TranscriptSegment, TranscriptWord
 
+logger = logging.getLogger(__name__)
+
 MAX_GROQ_BYTES = 24 * 1024 * 1024  # Safe margin below 25 MB free-tier cap
+MIN_AUDIO_BYTES = 1024  # Guard against empty/header-only MP3s from muted segments
+
+
+class InvalidMediaError(ValueError):
+    """Raised when an extracted audio file is empty, corrupt, or rejected by Whisper."""
 
 
 def transcribe_audio_file(
@@ -28,7 +38,11 @@ def transcribe_audio_file(
         raise ValueError("GROQ_API_KEY is not configured")
 
     client = Groq(api_key=settings.GROQ_API_KEY)
-    file_size = audio_path.stat().st_size
+    file_size = audio_path.stat().st_size if audio_path.exists() else 0
+    if file_size < MIN_AUDIO_BYTES:
+        raise InvalidMediaError(
+            f"Audio file is empty or too small ({file_size} bytes): {audio_path.name}"
+        )
 
     if file_size <= MAX_GROQ_BYTES:
         return _transcribe_single_chunk(
@@ -80,14 +94,51 @@ def _transcribe_single_chunk(
     offset_seconds: float,
     language: str,
 ) -> List[TranscriptSegment]:
-    with open(chunk_path, "rb") as f:
-        resp = client.audio.transcriptions.create(
-            file=(chunk_path.name, f.read()),
-            model=model,
-            response_format="verbose_json",
-            timestamp_granularities=["word", "segment"],
-            language=language,
+    audio_bytes = chunk_path.read_bytes()
+    if len(audio_bytes) < MIN_AUDIO_BYTES:
+        raise InvalidMediaError(
+            f"Audio chunk is empty or too small ({len(audio_bytes)} bytes): {chunk_path.name}"
         )
+
+    max_attempts = 4
+    resp = None
+    for attempt in range(max_attempts):
+        try:
+            resp = client.audio.transcriptions.create(
+                file=(chunk_path.name, audio_bytes),
+                model=model,
+                response_format="verbose_json",
+                timestamp_granularities=["word", "segment"],
+                language=language,
+            )
+            break
+        except BadRequestError as e:
+            msg = str(e).lower()
+            if "invalid_media_file" in msg or "could not process file" in msg:
+                raise InvalidMediaError(f"Groq rejected media file {chunk_path.name}: {e}") from e
+            raise
+        except (RateLimitError, InternalServerError, APIConnectionError) as e:
+            if attempt >= max_attempts - 1:
+                raise
+            retry_after = None
+            response = getattr(e, "response", None)
+            if response is not None:
+                raw_ra = response.headers.get("retry-after")
+                if raw_ra:
+                    try:
+                        retry_after = float(raw_ra)
+                    except ValueError:
+                        retry_after = None
+            delay = max(retry_after or 0.0, 2.0 * (2 ** attempt)) + random.uniform(0.2, 1.0)
+            logger.warning(
+                "Groq Whisper transient error (%s) on %s; retrying in %.1fs (attempt %d/%d)",
+                type(e).__name__,
+                chunk_path.name,
+                delay,
+                attempt + 1,
+                max_attempts,
+            )
+            time.sleep(delay)
 
     raw_words = getattr(resp, "words", None) or []
     words = [
