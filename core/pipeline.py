@@ -189,12 +189,16 @@ def run_clipping_pipeline(
                 target_duration_range=target_duration_range,
             )
         else:
-            # Preset Hype Mode: Transcribe top 12 peak-anchored windows (~$0.007)
+            # Preset Hype Mode: Transcribe top 12 peak-anchored windows in parallel (~$0.007)
+            from concurrent.futures import ThreadPoolExecutor
+
             _emit(progress_cb, "transcribe", 40, "Transcribing top hype windows via Groq Whisper...")
             top_moments = hype_moments[: settings.MAX_CANDIDATE_WINDOWS]
             audio_src = meta.audio_url or meta.hls_low_url
             is_story = target_duration_range == "60-90"
-            for idx, m in enumerate(top_moments):
+
+            def _transcribe_moment(idx_m):
+                idx, m = idx_m
                 win_start = max(0.0, m.start_time - (15.0 if is_story else 0.0))
                 dur = (
                     min(90.0, max(55.0, m.end_time - win_start + 15.0))
@@ -208,19 +212,23 @@ def run_clipping_pipeline(
                     duration=dur,
                 )
                 win_segs = transcribe_audio_file(win_audio, offset_seconds=win_start)
-                segments.extend(win_segs)
                 win_words = [w for s in win_segs for w in s.words]
-                candidates.append(
-                    CandidateWindow(
-                        candidate_id=idx,
-                        start_time=win_start,
-                        end_time=win_start + dur,
-                        reason=f"Chat spike z={m.velocity_zscore:.1f} ({','.join(m.top_emotes[:3])})",
-                        hype_moment=m,
-                        transcript_text=" ".join(s.text for s in win_segs),
-                        words=win_words,
-                    )
+                cand = CandidateWindow(
+                    candidate_id=idx,
+                    start_time=win_start,
+                    end_time=win_start + dur,
+                    reason=f"Chat spike z={m.velocity_zscore:.1f} ({','.join(m.top_emotes[:3])})",
+                    hype_moment=m,
+                    transcript_text=" ".join(s.text for s in win_segs),
+                    words=win_words,
                 )
+                return win_segs, cand
+
+            if top_moments:
+                with ThreadPoolExecutor(max_workers=min(4, len(top_moments))) as pool:
+                    for win_segs, cand in pool.map(_transcribe_moment, enumerate(top_moments)):
+                        segments.extend(win_segs)
+                        candidates.append(cand)
 
         if segments and candidates:
             all_words = [w for s in segments for w in s.words]
@@ -246,12 +254,19 @@ def run_clipping_pipeline(
         def _verify_batch(batch: List[CandidateWindow]) -> List[RankedClip]:
             if not batch:
                 return []
-            for c in batch:
-                max_proxy = 95.0 if target_duration_range == "60-90" else 60.0
+            from concurrent.futures import ThreadPoolExecutor
+
+            max_proxy = 95.0 if target_duration_range == "60-90" else 60.0
+
+            def _fetch_proxy(c: CandidateWindow) -> None:
                 dur = min(max_proxy, max(15.0, c.end_time - c.start_time))
                 proxy_path = work_dir / f"proxy_{c.candidate_id}.mp4"
                 extract_hls_segment(low_url, proxy_path, c.start_time, dur, reencode_low_res=True)
                 c.proxy_clip_path = str(proxy_path)
+
+            with ThreadPoolExecutor(max_workers=min(4, len(batch))) as pool:
+                list(pool.map(_fetch_proxy, batch))
+
             return verify_and_rank_clips(
                 candidates=batch,
                 preset=preset,
