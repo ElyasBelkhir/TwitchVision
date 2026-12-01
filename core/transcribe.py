@@ -33,16 +33,17 @@ def transcribe_audio_file(
     Transcribe an audio file via Groq Whisper Large v3 Turbo with word timestamps.
     Automatically splits files > 24 MB into 40-minute MP3 chunks.
     """
-    settings = get_settings()
-    if not settings.GROQ_API_KEY:
-        raise ValueError("GROQ_API_KEY is not configured")
-
-    client = Groq(api_key=settings.GROQ_API_KEY)
     file_size = audio_path.stat().st_size if audio_path.exists() else 0
     if file_size < MIN_AUDIO_BYTES:
         raise InvalidMediaError(
             f"Audio file is empty or too small ({file_size} bytes): {audio_path.name}"
         )
+
+    settings = get_settings()
+    if not settings.GROQ_API_KEY:
+        raise ValueError("GROQ_API_KEY is not configured")
+
+    client = Groq(api_key=settings.GROQ_API_KEY)
 
     if file_size <= MAX_GROQ_BYTES:
         return _transcribe_single_chunk(
