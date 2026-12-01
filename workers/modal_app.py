@@ -188,6 +188,12 @@ async def _run_job_async(job_id: str) -> None:
                     vod_cache.transcript_r2_key = t_key
 
             for item, r2_key, thumb_r2_key in uploaded_clips:
+                clip_reason = (
+                    getattr(item.clip, "reason", None)
+                    or item.clip.proof_of_humor
+                    or item.clip.hook_strength
+                    or ""
+                )
                 db.add(
                     Clip(
                         job_id=job.id,
@@ -203,9 +209,9 @@ async def _run_job_async(job_id: str) -> None:
                         visual_score=item.clip.visual_score,
                         audio_score=item.clip.audio_score,
                         virality_score=item.clip.virality_score,
-                        reason=item.clip.reason,
+                        reason=clip_reason,
                         signals_json={
-                            "reason": item.clip.reason,
+                            "reason": clip_reason,
                             "visual_score": item.clip.visual_score,
                             "audio_score": item.clip.audio_score,
                             "virality_score": item.clip.virality_score,
