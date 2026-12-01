@@ -337,6 +337,66 @@ export async function fetchRecentJobs(limit = 6) {
   );
 }
 
+export interface GuestClipItem {
+  id: string;
+  rank: number;
+  start_time: number;
+  end_time: number;
+  duration_seconds: number;
+  overall_score: number;
+  hook_caption: string;
+  reason: string;
+  signals: Record<string, unknown>;
+  locked: boolean;
+  video_url: string | null;
+  thumbnail_url: string | null;
+}
+
+export interface GuestJobResultResponse {
+  id: string;
+  vod_id: string;
+  vod_url: string;
+  vod_title: string;
+  channel: string;
+  duration_seconds: number;
+  status: "queued" | "running" | "completed" | "failed";
+  stage: string;
+  progress_percent: number;
+  error_message?: string | null;
+  is_owner: boolean;
+  hype_moments: HypeMoment[];
+  clips: GuestClipItem[];
+}
+
+export async function createGuestJob(vod_url: string, guest_cookie_id?: string | null) {
+  return apiFetch<{
+    job_id: string;
+    vod_id: string;
+    vod_url: string;
+    status: string;
+    guest_token: string;
+    guest_cookie_id: string;
+  }>("/v1/jobs/guest", {
+    method: "POST",
+    body: JSON.stringify({ vod_url, guest_cookie_id }),
+  });
+}
+
+export async function fetchGuestJobResult(jobId: string, guestToken?: string | null) {
+  const headers: Record<string, string> = {};
+  if (guestToken) headers["X-Guest-Token"] = guestToken;
+  return apiFetch<GuestJobResultResponse>(`/v1/jobs/guest/${jobId}`, { headers });
+}
+
+export async function claimGuestJob(jobId: string, guestToken?: string | null) {
+  const headers: Record<string, string> = {};
+  if (guestToken) headers["X-Guest-Token"] = guestToken;
+  return apiFetch<{ claimed: boolean; job_id: string }>(`/v1/jobs/guest/${jobId}/claim`, {
+    method: "POST",
+    headers,
+  });
+}
+
 export async function fetchClipContext(clipId: string) {
   return apiFetch<ClipContextResponse>(`/v1/clips/${clipId}/context`, {
     method: "POST",

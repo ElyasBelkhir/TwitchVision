@@ -5,19 +5,22 @@ Jobs Router:
 - SSE progress streaming
 """
 import asyncio
+import hashlib
 import json
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+import jwt
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db import get_db
-from api.models_db import Job, JobStatus, User, VodCache
-from api.routers.auth import get_current_user
+from api.models_db import Clip, GuestSession, Job, JobStatus, User, VodCache
+from api.routers.auth import create_access_token, get_current_user
 from api.services.credits import (
     InsufficientCreditsError,
     TierLimitExceededError,
@@ -26,8 +29,9 @@ from api.services.credits import (
     reserve_credits,
     validate_tier_limits,
 )
-from core.config import is_admin_email
-from core.ingest import VodAccessError, extract_vod_id, normalize_vod_url
+from api.services.storage import R2Storage
+from core.config import get_settings, is_admin_email
+from core.ingest import VodAccessError, extract_vod_id, fetch_vod_metadata, normalize_vod_url
 from core.models import AIMode, ClipLengthRange, PromptPreset, ScanMode
 
 router = APIRouter(prefix="/v1/jobs", tags=["jobs"])
@@ -200,6 +204,233 @@ async def create_job(
         credits_charged=job.credits_charged,
         error_message=job.error_message,
     )
+
+
+class CreateGuestJobRequest(BaseModel):
+    vod_url: str
+    guest_cookie_id: Optional[str] = None
+
+
+def _hash_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "")
+    raw_ip = (fwd.split(",")[0].strip() if fwd else "") or (
+        request.client.host if request.client else "unknown"
+    )
+    return hashlib.sha256(raw_ip.encode("utf-8")).hexdigest()
+
+
+def _decode_guest_session_id(guest_token: Optional[str]) -> Optional[str]:
+    if not guest_token:
+        return None
+    settings = get_settings()
+    try:
+        payload = jwt.decode(guest_token, settings.JWT_SECRET_KEY, algorithms=["HS256"])
+        sub = str(payload.get("sub") or "")
+        if sub.startswith("guest:"):
+            return sub.split("guest:", 1)[1]
+    except Exception:
+        return None
+    return None
+
+
+@router.post("/guest")
+async def create_guest_job(
+    body: CreateGuestJobRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    """Run a free guest preview analysis (1 per IP/cookie per 24h, max 4h VOD)."""
+    try:
+        vod_id = extract_vod_id(body.vod_url)
+        vod_url = normalize_vod_url(vod_id)
+    except VodAccessError as e:
+        raise HTTPException(status_code=403, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    ip_hash = _hash_ip(request)
+    cookie_id = (body.guest_cookie_id or "").strip() or str(uuid.uuid4())
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+
+    recent_res = await db.execute(
+        select(GuestSession)
+        .where(
+            or_(GuestSession.ip_hash == ip_hash, GuestSession.cookie_id == cookie_id),
+            GuestSession.created_at >= cutoff,
+        )
+        .limit(1)
+    )
+    if recent_res.scalar_one_or_none() is not None:
+        raise HTTPException(
+            status_code=429,
+            detail="Free guest preview limit reached (1 per 24 hours). Sign in to get 10 free credits.",
+        )
+
+    duration_seconds = 3600.0
+    is_live = False
+    try:
+        meta = await asyncio.to_thread(fetch_vod_metadata, vod_url)
+        duration_seconds = float(meta.duration_seconds or 3600.0)
+        is_live = bool(meta.is_live)
+    except Exception:
+        pass
+
+    if not is_live and duration_seconds > 14400.0:
+        raise HTTPException(
+            status_code=403,
+            detail="Guest preview supports VODs up to 4 hours. Sign in to clip longer VODs.",
+        )
+
+    gs = GuestSession(ip_hash=ip_hash, cookie_id=cookie_id)
+    db.add(gs)
+    await db.flush()
+
+    job = Job(
+        user_id=None,
+        guest_session_id=gs.id,
+        vod_id=vod_id,
+        vod_url=vod_url,
+        vod_duration_seconds=duration_seconds,
+        preset=PromptPreset.FUNNIEST.value,
+        custom_prompt="",
+        ai_mode=AIMode.STANDARD.value,
+        scan_mode=ScanMode.PRESET_HYPE.value,
+        max_clips=6,
+        enable_captions=True,
+        lookback_minutes=30 if is_live else None,
+        target_duration_range="30-60",
+        status=JobStatus.QUEUED.value,
+        stage="queued",
+        progress_percent=0,
+        credits_reserved=0,
+    )
+    db.add(job)
+    await db.flush()
+    gs.job_id = job.id
+    await db.commit()
+    await db.refresh(job)
+
+    background_tasks.add_task(_dispatch_worker, job.id)
+    guest_token = create_access_token(f"guest:{gs.id}")
+    return {
+        "job_id": job.id,
+        "vod_id": job.vod_id,
+        "vod_url": job.vod_url,
+        "status": job.status,
+        "guest_token": guest_token,
+        "guest_cookie_id": cookie_id,
+    }
+
+
+@router.get("/guest/{job_id}")
+async def get_guest_job_result(
+    job_id: str,
+    request: Request,
+    x_guest_token: Optional[str] = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Fetch guest job progress & gated clips (top 3 unlocked; 4+ locked until sign-in)."""
+    res = await db.execute(select(Job).where(Job.id == job_id))
+    job = res.scalar_one_or_none()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    is_owner = False
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        tok = auth_header.split(" ", 1)[1].strip()
+        try:
+            payload = jwt.decode(tok, get_settings().JWT_SECRET_KEY, algorithms=["HS256"])
+            uid = payload.get("sub")
+            if uid and job.user_id == uid:
+                is_owner = True
+        except Exception:
+            pass
+
+    gs_id = _decode_guest_session_id(x_guest_token)
+    if not is_owner and (not gs_id or job.guest_session_id != gs_id):
+        raise HTTPException(status_code=403, detail="Invalid or missing guest access token")
+
+    await _expire_stale_jobs([job], db)
+
+    cache_res = await db.execute(select(VodCache).where(VodCache.vod_id == job.vod_id))
+    vod_cache = cache_res.scalar_one_or_none()
+    hype_summary = (vod_cache.hype_summary_json or {}) if vod_cache else {}
+
+    clips_res = await db.execute(
+        select(Clip).where(Clip.job_id == job.id).order_by(Clip.rank.asc())
+    )
+    clip_rows = clips_res.scalars().all()
+    storage = R2Storage()
+
+    clips_out = []
+    for idx, c in enumerate(clip_rows):
+        locked = (not is_owner) and idx >= 3
+        clips_out.append(
+            {
+                "id": c.id,
+                "rank": c.rank,
+                "start_time": c.start_time,
+                "end_time": c.end_time,
+                "duration_seconds": c.duration_seconds,
+                "overall_score": c.overall_score,
+                "hook_caption": c.hook_caption,
+                "reason": getattr(c, "reason", "") or c.proof_of_humor or "Chat & audio hype spike",
+                "signals": getattr(c, "signals_json", None) or {},
+                "locked": locked,
+                "video_url": None if locked else storage.presigned_url(c.r2_key),
+                "thumbnail_url": (
+                    None
+                    if locked or not c.thumbnail_r2_key
+                    else storage.presigned_url(c.thumbnail_r2_key)
+                ),
+            }
+        )
+
+    return {
+        "id": job.id,
+        "vod_id": job.vod_id,
+        "vod_url": job.vod_url,
+        "vod_title": (vod_cache.title if vod_cache and vod_cache.title else f"VOD {job.vod_id}"),
+        "channel": (vod_cache.channel if vod_cache and vod_cache.channel else "Twitch"),
+        "duration_seconds": job.vod_duration_seconds,
+        "status": job.status,
+        "stage": job.stage,
+        "progress_percent": job.progress_percent,
+        "error_message": job.error_message,
+        "is_owner": is_owner,
+        "hype_moments": hype_summary.get("hype_moments") or [],
+        "clips": clips_out,
+    }
+
+
+@router.post("/guest/{job_id}/claim")
+async def claim_guest_job(
+    job_id: str,
+    x_guest_token: Optional[str] = Header(default=None),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Attach a completed or running guest job to the signed-in user without re-running."""
+    res = await db.execute(select(Job).where(Job.id == job_id))
+    job = res.scalar_one_or_none()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    if job.user_id == user.id:
+        return {"claimed": True, "job_id": job.id}
+
+    gs_id = _decode_guest_session_id(x_guest_token)
+    if job.user_id is not None or not gs_id or job.guest_session_id != gs_id:
+        raise HTTPException(status_code=403, detail="Cannot claim this job")
+
+    job.user_id = user.id
+    clips_res = await db.execute(select(Clip).where(Clip.job_id == job.id))
+    for c in clips_res.scalars().all():
+        c.user_id = user.id
+    await db.commit()
+    return {"claimed": True, "job_id": job.id}
 
 
 STALE_JOB_TIMEOUT = timedelta(minutes=30)

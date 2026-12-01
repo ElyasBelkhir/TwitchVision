@@ -92,6 +92,21 @@ async def init_db() -> None:
                 await conn.execute(
                     text("ALTER TABLE clips ADD COLUMN IF NOT EXISTS caption_style VARCHAR(32) DEFAULT 'bold_yellow'")
                 )
+                await conn.execute(
+                    text("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS guest_session_id VARCHAR(36)")
+                )
+                await conn.execute(
+                    text("ALTER TABLE jobs ALTER COLUMN user_id DROP NOT NULL")
+                )
+                await conn.execute(
+                    text("ALTER TABLE clips ALTER COLUMN user_id DROP NOT NULL")
+                )
+                await conn.execute(
+                    text("ALTER TABLE clips ADD COLUMN IF NOT EXISTS reason TEXT DEFAULT ''")
+                )
+                await conn.execute(
+                    text("ALTER TABLE clips ADD COLUMN IF NOT EXISTS signals_json JSONB")
+                )
     finally:
         await ddl_engine.dispose()
 

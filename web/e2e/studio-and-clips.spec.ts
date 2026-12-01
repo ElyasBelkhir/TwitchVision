@@ -214,7 +214,7 @@ async function seedAuth(page: Page) {
   });
 }
 
-test("Landing: public landing page renders signed-out and routes URL to /app", async ({
+test("Landing: public landing page renders signed-out and guest /sample works", async ({
   page,
 }) => {
   await page.goto("/");
@@ -224,11 +224,10 @@ test("Landing: public landing page renders signed-out and routes URL to /app", a
   await expect(page.getByRole("heading", { name: "Pricing" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "FAQ" })).toBeVisible();
 
-  await page
-    .getByPlaceholder("Paste a Twitch VOD or YouTube link")
-    .fill("https://www.twitch.tv/tarik");
-  await page.getByRole("button", { name: "Find my clips" }).click();
-  await expect(page).toHaveURL(/\/app\?url=https%3A%2F%2Fwww\.twitch\.tv%2Ftarik/);
+  await page.getByRole("link", { name: /Try a sample VOD/i }).click();
+  await expect(page).toHaveURL(/\/sample/);
+  await expect(page.getByText(/Sign in to see all 6/i).first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Export these clips free" })).toBeVisible();
 });
 
 test("Studio: 1-click Top Channel triggers preview and clickable HypeTimeline", async ({

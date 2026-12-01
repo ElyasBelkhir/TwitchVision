@@ -3,7 +3,8 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { BarChart2, ChevronRight } from "lucide-react";
+import { BarChart2, ChevronRight, Loader2 } from "lucide-react";
+import { createGuestJob, getStoredToken } from "@/lib/api";
 
 const SAMPLE_BARS = [
   16, 18, 14, 22, 17, 15, 20, 48, 72, 96, 84, 52, 24, 18, 16, 14, 20, 26,
@@ -84,16 +85,42 @@ const FAQS = [
 export default function LandingPage() {
   const router = useRouter();
   const [vodUrl, setVodUrl] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
   const [openFaq, setOpenFaq] = useState<number | null>(null);
 
-  function handleFindClips(e: React.FormEvent) {
+  async function handleFindClips(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = vodUrl.trim();
     if (!trimmed) {
       router.push("/app");
       return;
     }
-    router.push(`/app?url=${encodeURIComponent(trimmed)}`);
+
+    // Signed-in users go straight to Studio with URL prefilled
+    if (getStoredToken()) {
+      router.push(`/app?url=${encodeURIComponent(trimmed)}`);
+      return;
+    }
+
+    // Signed-out guests run a free preview analysis and land on /r/[jobId]
+    setSubmitting(true);
+    setError("");
+    try {
+      const cookieId =
+        typeof window !== "undefined" ? localStorage.getItem("tv_guest_cookie_id") : null;
+      const res = await createGuestJob(trimmed, cookieId);
+      if (typeof window !== "undefined") {
+        localStorage.setItem(`tv_guest_token:${res.job_id}`, res.guest_token);
+        localStorage.setItem("tv_guest_cookie_id", res.guest_cookie_id);
+      }
+      router.push(`/r/${res.job_id}`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not start guest preview. Sign in to continue."
+      );
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -170,15 +197,26 @@ export default function LandingPage() {
               />
               <button
                 type="submit"
-                className="inline-flex h-11 shrink-0 items-center justify-center rounded-[10px] bg-accent px-5 text-sm font-semibold text-bg transition hover:bg-accent-hover"
+                disabled={submitting}
+                className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-[10px] bg-accent px-5 text-sm font-semibold text-bg transition hover:bg-accent-hover disabled:opacity-60"
               >
-                Find my clips
+                {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>{submitting ? "Starting..." : "Find my clips"}</span>
               </button>
             </form>
 
+            {error && (
+              <div className="mt-3 rounded-[10px] border border-red-500/40 bg-red-500/10 px-3.5 py-2 text-xs text-red-300">
+                {error}{" "}
+                <Link href="/app" className="font-semibold text-accent underline">
+                  Sign in here
+                </Link>
+              </div>
+            )}
+
             <div className="mt-3.5 flex flex-wrap items-center gap-3 text-xs">
               <Link
-                href="/app?url=https%3A%2F%2Fwww.twitch.tv%2Fvideos%2F2944714058"
+                href="/sample"
                 className="font-medium text-accent transition hover:text-accent-hover"
               >
                 Try a sample VOD →

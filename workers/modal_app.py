@@ -56,9 +56,13 @@ async def _run_job_async(job_id: str) -> None:
         if not job:
             return
 
-        user_res = await db.execute(select(User).where(User.id == job.user_id))
-        user = user_res.scalar_one_or_none()
-        if not user:
+        user = None
+        if job.user_id:
+            user_res = await db.execute(select(User).where(User.id == job.user_id))
+            user = user_res.scalar_one_or_none()
+            if not user:
+                return
+        elif not job.guest_session_id:
             return
 
         job.status = JobStatus.RUNNING.value
@@ -78,7 +82,8 @@ async def _run_job_async(job_id: str) -> None:
 
         job_cfg = {
             "id": job.id,
-            "user_id": user.id,
+            "user_id": user.id if user else None,
+            "guest_session_id": job.guest_session_id,
             "vod_id": job.vod_id,
             "vod_url": job.vod_url,
             "vod_duration_seconds": job.vod_duration_seconds,
@@ -91,7 +96,11 @@ async def _run_job_async(job_id: str) -> None:
             "lookback_minutes": job.lookback_minutes,
             "target_duration_range": getattr(job, "target_duration_range", "30-60"),
             "credits_reserved": job.credits_reserved,
-            "watermark": "TwitchVision.ai" if user.tier == SubscriptionTier.FREE.value else None,
+            "watermark": (
+                "TwitchVision.ai"
+                if (not user or user.tier == SubscriptionTier.FREE.value)
+                else None
+            ),
         }
 
     loop = asyncio.get_running_loop()
@@ -140,16 +149,17 @@ async def _run_job_async(job_id: str) -> None:
             t_key = f"cache/{job_cfg['vod_id']}/transcript.json"
             storage.upload_json([s.model_dump() for s in segments], t_key)
 
+        owner_prefix = job_cfg["user_id"] or f"guest/{job_cfg['guest_session_id']}"
         uploaded_clips: list[tuple] = []
         for item in results:
             mp4_path = Path(item.local_path)
-            r2_key = f"clips/{job_cfg['user_id']}/{job_cfg['id']}/{mp4_path.name}"
+            r2_key = f"clips/{owner_prefix}/{job_cfg['id']}/{mp4_path.name}"
             storage.upload_file(mp4_path, r2_key, content_type="video/mp4")
 
             thumb_r2_key = None
             if item.thumbnail_path:
                 tp = Path(item.thumbnail_path)
-                thumb_r2_key = f"clips/{job_cfg['user_id']}/{job_cfg['id']}/{tp.name}"
+                thumb_r2_key = f"clips/{owner_prefix}/{job_cfg['id']}/{tp.name}"
                 storage.upload_file(tp, thumb_r2_key, content_type="image/jpeg")
 
             uploaded_clips.append((item, r2_key, thumb_r2_key))
@@ -193,6 +203,14 @@ async def _run_job_async(job_id: str) -> None:
                         visual_score=item.clip.visual_score,
                         audio_score=item.clip.audio_score,
                         virality_score=item.clip.virality_score,
+                        reason=item.clip.reason,
+                        signals_json={
+                            "reason": item.clip.reason,
+                            "visual_score": item.clip.visual_score,
+                            "audio_score": item.clip.audio_score,
+                            "virality_score": item.clip.virality_score,
+                            "intent_match_score": item.clip.intent_match_score,
+                        },
                         hook_caption=item.clip.hook_caption,
                         proof_of_humor=item.clip.proof_of_humor,
                         hook_strength=item.clip.hook_strength,
@@ -210,7 +228,7 @@ async def _run_job_async(job_id: str) -> None:
                 has_cached_transcript=bool(cached_segments),
             )
             unused = max(0, job_cfg["credits_reserved"] - actual_cost)
-            if unused > 0:
+            if unused > 0 and job_cfg["user_id"]:
                 await refund_credits(
                     session=db,
                     user_id=job_cfg["user_id"],
@@ -236,14 +254,15 @@ async def _run_job_async(job_id: str) -> None:
                 job.stage = "failed"
                 job.error_message = str(exc)
                 await db.commit()
-            await refund_credits(
-                session=db,
-                user_id=job_cfg["user_id"],
-                job_id=job_id,
-                amount=job_cfg["credits_reserved"],
-                full_refund=True,
-                description=f"Full refund after job failure: {str(exc)[:120]}",
-            )
+            if job_cfg["user_id"] and job_cfg["credits_reserved"] > 0:
+                await refund_credits(
+                    session=db,
+                    user_id=job_cfg["user_id"],
+                    job_id=job_id,
+                    amount=job_cfg["credits_reserved"],
+                    full_refund=True,
+                    description=f"Full refund after job failure: {str(exc)[:120]}",
+                )
 
 
 @app.function(

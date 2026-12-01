@@ -120,3 +120,100 @@ async def test_auth_starter_credits_and_job_reservation(test_client):
     assert ledger_resp.status_code == 200
     assert ledger_resp.json()["credit_balance"] == 10
     assert len(ledger_resp.json()["entries"]) == 3  # starter_grant, reserve, refund_full
+
+
+@pytest.mark.asyncio
+async def test_guest_preview_rate_limit_gating_and_claim(test_client, monkeypatch):
+    from api.models_db import Clip, JobStatus
+
+    client, session_factory = test_client
+
+    # Avoid live Twitch network call during metadata check
+    monkeypatch.setattr(
+        "api.routers.jobs.fetch_vod_metadata",
+        lambda _url: type("Meta", (), {"duration_seconds": 3600.0, "is_live": False})(),
+    )
+
+    # 1. Guest creates a preview job
+    g_resp = await client.post(
+        "/v1/jobs/guest",
+        json={
+            "vod_url": "https://www.twitch.tv/videos/1234567890",
+            "guest_cookie_id": "cookie_abc",
+        },
+    )
+    assert g_resp.status_code == 200
+    g_data = g_resp.json()
+    job_id = g_data["job_id"]
+    guest_token = g_data["guest_token"]
+
+    # 2. Second guest request from same IP/cookie within 24h returns 429
+    g_resp2 = await client.post(
+        "/v1/jobs/guest",
+        json={
+            "vod_url": "https://www.twitch.tv/videos/9876543210",
+            "guest_cookie_id": "cookie_abc",
+        },
+    )
+    assert g_resp2.status_code == 429
+
+    # Seed 5 completed clips on the guest job
+    async with session_factory() as db:
+        from sqlalchemy import select
+
+        from api.models_db import Job
+
+        j = (await db.execute(select(Job).where(Job.id == job_id))).scalar_one()
+        j.status = JobStatus.COMPLETED.value
+        j.stage = "complete"
+        j.progress_percent = 100
+        for rank in range(1, 6):
+            db.add(
+                Clip(
+                    job_id=job_id,
+                    user_id=None,
+                    vod_id="1234567890",
+                    rank=rank,
+                    start_time=rank * 100.0,
+                    end_time=rank * 100.0 + 30.0,
+                    duration_seconds=30.0,
+                    overall_score=9.5 - rank * 0.4,
+                    reason=f"Chat {6 - rank}x baseline",
+                    r2_key=f"clips/guest/{job_id}/clip_{rank}.mp4",
+                )
+            )
+        await db.commit()
+
+    # 3. Guest view unlocks top 3 clips and locks 4+
+    res_guest = await client.get(
+        f"/v1/jobs/guest/{job_id}",
+        headers={"X-Guest-Token": guest_token},
+    )
+    assert res_guest.status_code == 200
+    clips_guest = res_guest.json()["clips"]
+    assert len(clips_guest) == 5
+    assert [c["locked"] for c in clips_guest] == [False, False, False, True, True]
+    assert clips_guest[0]["video_url"] is not None
+    assert clips_guest[3]["video_url"] is None
+
+    # 4. Sign in and claim the guest job -> all 5 clips unlocked, no second charge
+    auth_resp = await client.post("/v1/auth/login", json={"email": "guest-claimer@example.com"})
+    assert auth_resp.status_code == 200
+    user_token = auth_resp.json()["access_token"]
+    claim_resp = await client.post(
+        f"/v1/jobs/guest/{job_id}/claim",
+        headers={
+            "Authorization": f"Bearer {user_token}",
+            "X-Guest-Token": guest_token,
+        },
+    )
+    assert claim_resp.status_code == 200
+    assert claim_resp.json()["claimed"] is True
+
+    res_owner = await client.get(
+        f"/v1/jobs/guest/{job_id}",
+        headers={"Authorization": f"Bearer {user_token}"},
+    )
+    assert res_owner.status_code == 200
+    assert res_owner.json()["is_owner"] is True
+    assert all(not c["locked"] for c in res_owner.json()["clips"])

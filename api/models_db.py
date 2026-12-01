@@ -107,11 +107,22 @@ class VodCache(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
 
+class GuestSession(Base):
+    __tablename__ = "guest_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    ip_hash: Mapped[str] = mapped_column(String(64), index=True)
+    cookie_id: Mapped[str] = mapped_column(String(64), index=True)
+    job_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
 class Job(Base):
     __tablename__ = "jobs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    user_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    guest_session_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
     vod_id: Mapped[str] = mapped_column(String(64), index=True)
     vod_url: Mapped[str] = mapped_column(String(512))
     vod_duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
@@ -141,7 +152,7 @@ class Clip(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id"), index=True)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    user_id: Mapped[Optional[str]] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
     vod_id: Mapped[str] = mapped_column(String(64), index=True)
     rank: Mapped[int] = mapped_column(Integer, default=1)
     start_time: Mapped[float] = mapped_column(Float)
@@ -153,6 +164,8 @@ class Clip(Base):
     visual_score: Mapped[float] = mapped_column(Float, default=0.0)
     audio_score: Mapped[float] = mapped_column(Float, default=0.0)
     virality_score: Mapped[float] = mapped_column(Float, default=0.0)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    signals_json: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     hook_caption: Mapped[str] = mapped_column(String(255), default="")
     proof_of_humor: Mapped[str] = mapped_column(Text, default="")
     hook_strength: Mapped[str] = mapped_column(Text, default="")
