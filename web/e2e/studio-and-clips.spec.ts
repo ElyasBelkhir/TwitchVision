@@ -224,11 +224,10 @@ test("Studio: 1-click Top Channel triggers preview and clickable HypeTimeline", 
 
   // Category tabs and search box should render
   await expect(page.getByRole("button", { name: "IRL & Drama" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Podcasts & Longform" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "YouTube · Podcasts & Longform" })).toBeVisible();
 
-  // Search for a streamer and pick their VOD
-  await page.getByPlaceholder("Search any Twitch streamer...").fill("jason");
-  await page.getByRole("button", { name: /jasontheween/i }).first().click();
+  // Search for a streamer and pick their VOD (auto-expanded)
+  await page.getByPlaceholder("Search any Twitch streamer or VOD...").fill("jason");
   await page.getByRole("button", { name: /BIGGEST VAL CREATOR TOURNAMENT/i }).click();
   await expect(page.locator('input[placeholder*="twitch.tv/tarik"]')).toHaveValue(
     "https://www.twitch.tv/videos/2944714058"
@@ -266,7 +265,7 @@ test("Studio: Generate Clips shows 5-stage stepper and resumes job across reload
 
   // 5-stage stepper visible
   await expect(page.getByText("1080p Render")).toBeVisible();
-  await expect(page.getByText("AI Judge", { exact: true })).toBeVisible();
+  await expect(page.getByText("AI Ranker", { exact: true })).toBeVisible();
 
   const savedJobId = await page.evaluate(() => window.localStorage.getItem("tv_active_job_id"));
   expect(savedJobId).toBe("job_123");
