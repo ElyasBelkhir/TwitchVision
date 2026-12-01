@@ -70,66 +70,119 @@ async def _run_job_async(job_id: str) -> None:
         cached_segments = None
         cache_res = await db.execute(select(VodCache).where(VodCache.vod_id == job.vod_id))
         vod_cache = cache_res.scalar_one_or_none()
-        if vod_cache and vod_cache.transcript_r2_key and storage.enabled:
+        had_cache = bool(vod_cache and vod_cache.transcript_r2_key)
+        if had_cache and storage.enabled:
             raw_segs = storage.download_json(vod_cache.transcript_r2_key)
             if raw_segs:
                 cached_segments = [TranscriptSegment(**s) for s in raw_segs]
 
-        watermark = "TwitchVision.ai" if user.tier == SubscriptionTier.FREE.value else None
+        job_cfg = {
+            "id": job.id,
+            "user_id": user.id,
+            "vod_id": job.vod_id,
+            "vod_url": job.vod_url,
+            "vod_duration_seconds": job.vod_duration_seconds,
+            "preset": job.preset,
+            "custom_prompt": job.custom_prompt,
+            "ai_mode": job.ai_mode,
+            "scan_mode": job.scan_mode,
+            "max_clips": job.max_clips,
+            "enable_captions": job.enable_captions,
+            "lookback_minutes": job.lookback_minutes,
+            "target_duration_range": getattr(job, "target_duration_range", "30-60"),
+            "credits_reserved": job.credits_reserved,
+            "watermark": "TwitchVision.ai" if user.tier == SubscriptionTier.FREE.value else None,
+        }
 
-        def on_progress(p: PipelineProgress) -> None:
-            # Best-effort synchronous progress log
-            print(f"[job={job_id}] {p.stage} ({p.percent}%): {p.message}")
+    loop = asyncio.get_running_loop()
 
+    async def _persist_progress(stage: str, percent: int) -> None:
         try:
-            meta, results, segments, _eval_report = run_clipping_pipeline(
-                vod_url_or_id=job.vod_url,
-                preset=PromptPreset(job.preset),
-                custom_prompt=job.custom_prompt,
-                ai_mode=AIMode(job.ai_mode),
-                scan_mode=ScanMode(job.scan_mode),
-                max_clips=job.max_clips,
-                enable_captions=job.enable_captions,
-                lookback_minutes=job.lookback_minutes,
-                target_duration_range=getattr(job, "target_duration_range", "30-60"),
-                watermark_text=watermark,
-                cached_segments=cached_segments,
-                progress_cb=on_progress,
-            )
+            from sqlalchemy import update
 
-            # Cache transcript if newly generated
-            if segments and storage.enabled and (not vod_cache or not vod_cache.transcript_r2_key):
-                t_key = f"cache/{job.vod_id}/transcript.json"
-                storage.upload_json([s.model_dump() for s in segments], t_key)
+            async with AsyncSessionLocal() as pdb:
+                await pdb.execute(
+                    update(Job)
+                    .where(Job.id == job_id)
+                    .values(stage=stage, progress_percent=percent)
+                )
+                await pdb.commit()
+        except Exception:
+            pass
+
+    def on_progress(p: PipelineProgress) -> None:
+        print(f"[job={job_id}] {p.stage} ({p.percent}%): {p.message}")
+        try:
+            asyncio.run_coroutine_threadsafe(_persist_progress(p.stage, p.percent), loop)
+        except Exception:
+            pass
+
+    try:
+        meta, results, segments, _eval_report = await asyncio.to_thread(
+            run_clipping_pipeline,
+            vod_url_or_id=job_cfg["vod_url"],
+            preset=PromptPreset(job_cfg["preset"]),
+            custom_prompt=job_cfg["custom_prompt"],
+            ai_mode=AIMode(job_cfg["ai_mode"]),
+            scan_mode=ScanMode(job_cfg["scan_mode"]),
+            max_clips=job_cfg["max_clips"],
+            enable_captions=job_cfg["enable_captions"],
+            lookback_minutes=job_cfg["lookback_minutes"],
+            target_duration_range=job_cfg["target_duration_range"],
+            watermark_text=job_cfg["watermark"],
+            cached_segments=cached_segments,
+            progress_cb=on_progress,
+        )
+
+        # Upload transcript cache + rendered MP4s & thumbnails to R2 before opening DB session
+        t_key = None
+        if segments and storage.enabled and not had_cache:
+            t_key = f"cache/{job_cfg['vod_id']}/transcript.json"
+            storage.upload_json([s.model_dump() for s in segments], t_key)
+
+        uploaded_clips: list[tuple] = []
+        for item in results:
+            mp4_path = Path(item.local_path)
+            r2_key = f"clips/{job_cfg['user_id']}/{job_cfg['id']}/{mp4_path.name}"
+            storage.upload_file(mp4_path, r2_key, content_type="video/mp4")
+
+            thumb_r2_key = None
+            if item.thumbnail_path:
+                tp = Path(item.thumbnail_path)
+                thumb_r2_key = f"clips/{job_cfg['user_id']}/{job_cfg['id']}/{tp.name}"
+                storage.upload_file(tp, thumb_r2_key, content_type="image/jpeg")
+
+            uploaded_clips.append((item, r2_key, thumb_r2_key))
+
+        # Phase 3: Fresh DB session to persist clips, cache, and completion
+        async with AsyncSessionLocal() as db:
+            res = await db.execute(select(Job).where(Job.id == job_id))
+            job = res.scalar_one()
+
+            if t_key:
+                cache_res = await db.execute(
+                    select(VodCache).where(VodCache.vod_id == job_cfg["vod_id"])
+                )
+                vod_cache = cache_res.scalar_one_or_none()
                 if not vod_cache:
-                    vod_cache = VodCache(
-                        vod_id=job.vod_id,
-                        title=meta.title,
-                        channel=meta.channel,
-                        duration_seconds=meta.duration_seconds,
-                        transcript_r2_key=t_key,
+                    db.add(
+                        VodCache(
+                            vod_id=job_cfg["vod_id"],
+                            title=meta.title,
+                            channel=meta.channel,
+                            duration_seconds=meta.duration_seconds,
+                            transcript_r2_key=t_key,
+                        )
                     )
-                    db.add(vod_cache)
                 else:
                     vod_cache.transcript_r2_key = t_key
 
-            # Upload rendered MP4s & thumbnails to R2
-            for item in results:
-                mp4_path = Path(item.local_path)
-                r2_key = f"clips/{user.id}/{job.id}/{mp4_path.name}"
-                storage.upload_file(mp4_path, r2_key, content_type="video/mp4")
-
-                thumb_r2_key = None
-                if item.thumbnail_path:
-                    tp = Path(item.thumbnail_path)
-                    thumb_r2_key = f"clips/{user.id}/{job.id}/{tp.name}"
-                    storage.upload_file(tp, thumb_r2_key, content_type="image/jpeg")
-
+            for item, r2_key, thumb_r2_key in uploaded_clips:
                 db.add(
                     Clip(
                         job_id=job.id,
-                        user_id=user.id,
-                        vod_id=job.vod_id,
+                        user_id=job_cfg["user_id"],
+                        vod_id=job_cfg["vod_id"],
                         rank=item.clip.rank,
                         start_time=item.clip.start_time,
                         end_time=item.clip.end_time,
@@ -150,40 +203,44 @@ async def _run_job_async(job_id: str) -> None:
                 )
 
             actual_cost = estimate_job_credits(
-                duration_seconds=meta.duration_seconds or job.vod_duration_seconds,
-                scan_mode=ScanMode(job.scan_mode),
-                ai_mode=AIMode(job.ai_mode),
+                duration_seconds=meta.duration_seconds or job_cfg["vod_duration_seconds"],
+                scan_mode=ScanMode(job_cfg["scan_mode"]),
+                ai_mode=AIMode(job_cfg["ai_mode"]),
                 max_clips=len(results),
                 has_cached_transcript=bool(cached_segments),
             )
-            unused = max(0, job.credits_reserved - actual_cost)
+            unused = max(0, job_cfg["credits_reserved"] - actual_cost)
             if unused > 0:
                 await refund_credits(
                     session=db,
-                    user_id=user.id,
+                    user_id=job_cfg["user_id"],
                     job_id=job.id,
                     amount=unused,
                     full_refund=False,
-                    description=f"Refunded {unused} unused credits ({len(results)}/{job.max_clips} clips rendered)",
+                    description=f"Refunded {unused} unused credits ({len(results)}/{job_cfg['max_clips']} clips rendered)",
                 )
 
             job.status = JobStatus.COMPLETED.value
             job.stage = "complete"
             job.progress_percent = 100
-            job.credits_charged = job.credits_reserved - unused
+            job.credits_charged = job_cfg["credits_reserved"] - unused
             job.completed_at = datetime.now(timezone.utc)
             await db.commit()
 
-        except Exception as exc:
-            job.status = JobStatus.FAILED.value
-            job.stage = "failed"
-            job.error_message = str(exc)
-            await db.commit()
+    except Exception as exc:
+        async with AsyncSessionLocal() as db:
+            res = await db.execute(select(Job).where(Job.id == job_id))
+            job = res.scalar_one_or_none()
+            if job:
+                job.status = JobStatus.FAILED.value
+                job.stage = "failed"
+                job.error_message = str(exc)
+                await db.commit()
             await refund_credits(
                 session=db,
-                user_id=user.id,
-                job_id=job.id,
-                amount=job.credits_reserved,
+                user_id=job_cfg["user_id"],
+                job_id=job_id,
+                amount=job_cfg["credits_reserved"],
                 full_refund=True,
                 description=f"Full refund after job failure: {str(exc)[:120]}",
             )
