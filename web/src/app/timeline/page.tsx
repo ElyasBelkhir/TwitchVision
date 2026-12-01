@@ -13,6 +13,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import {
+  cancelJob,
   fetchMe,
   fetchRecentJobs,
   getStoredToken,
@@ -192,6 +193,25 @@ export default function JobsActivityPage() {
                         <span className="font-mono text-xs text-text-muted">
                           {job.progress_percent}%
                         </span>
+                        {isActive && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await cancelJob(job.id);
+                                if (typeof window !== "undefined" && localStorage.getItem("tv_active_job_id") === job.id) {
+                                  localStorage.removeItem("tv_active_job_id");
+                                }
+                                loadJobs();
+                              } catch {
+                                // ignore
+                              }
+                            }}
+                            className="inline-flex h-9 items-center rounded-[10px] border border-red-500/40 bg-red-500/10 px-3 text-xs font-semibold text-red-300 transition hover:bg-red-500/20"
+                          >
+                            Force Stop
+                          </button>
+                        )}
                         {isDone && (
                           <Link
                             href="/clips"

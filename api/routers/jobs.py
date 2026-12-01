@@ -7,6 +7,8 @@ Jobs Router:
 import asyncio
 import hashlib
 import json
+import logging
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -62,16 +64,22 @@ class JobResponse(BaseModel):
     error_message: Optional[str] = None
 
 
-def _dispatch_worker(job_id: str) -> None:
-    """Trigger Modal worker in production, or log for local dev runner."""
-    try:
-        import modal
+logger = logging.getLogger(__name__)
 
-        fn = modal.Function.from_name("twitchvision-worker", "process_vod_job")
-        fn.spawn(job_id)
-    except Exception:
-        # Modal not deployed in local dev/test; local worker or test harness handles execution
-        pass
+
+def _dispatch_worker(job_id: str) -> None:
+    """Trigger Modal worker in production with 1 retry on transient spawn errors."""
+    for attempt in range(2):
+        try:
+            import modal
+
+            fn = modal.Function.from_name("twitchvision-worker", "process_vod_job")
+            fn.spawn(job_id)
+            return
+        except Exception as exc:
+            logger.warning("Modal dispatch failed for job %s (attempt %d/2): %s", job_id, attempt + 1, exc)
+            if attempt == 0:
+                time.sleep(1.0)
 
 
 @router.post("", response_model=JobResponse, status_code=201)
@@ -433,11 +441,12 @@ async def claim_guest_job(
     return {"claimed": True, "job_id": job.id}
 
 
+STALE_QUEUED_TIMEOUT = timedelta(minutes=5)
 STALE_JOB_TIMEOUT = timedelta(minutes=30)
 
 
 async def _expire_stale_jobs(jobs: list[Job], db: AsyncSession) -> None:
-    """Auto-fail and refund jobs left running >30m (e.g. if Modal worker was interrupted by deploy)."""
+    """Auto-fail and refund jobs stuck in queued (>5m) or running (>30m)."""
     now = datetime.now(timezone.utc)
     dirty = False
     for j in jobs:
@@ -446,11 +455,16 @@ async def _expire_stale_jobs(jobs: list[Job], db: AsyncSession) -> None:
         created = j.created_at
         if created.tzinfo is None:
             created = created.replace(tzinfo=timezone.utc)
-        if now - created > STALE_JOB_TIMEOUT:
+        timeout = (
+            STALE_QUEUED_TIMEOUT
+            if (j.status == JobStatus.QUEUED.value and j.progress_percent == 0)
+            else STALE_JOB_TIMEOUT
+        )
+        if now - created > timeout:
             j.status = JobStatus.FAILED.value
             j.stage = "failed"
             j.error_message = "Job timed out or worker interrupted; unused credits refunded."
-            if j.credits_reserved > 0 and j.credits_charged == 0:
+            if j.user_id and j.credits_reserved > 0 and j.credits_charged == 0:
                 await refund_credits(db, j.user_id, j.id, j.credits_reserved, full_refund=True)
             dirty = True
     if dirty:
@@ -500,6 +514,47 @@ async def get_job(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     await _expire_stale_jobs([job], db)
+    return JobResponse(
+        id=job.id,
+        vod_id=job.vod_id,
+        vod_url=job.vod_url,
+        status=job.status,
+        stage=job.stage,
+        progress_percent=job.progress_percent,
+        credits_reserved=job.credits_reserved,
+        credits_charged=job.credits_charged,
+        error_message=job.error_message,
+    )
+
+
+@router.post("/{job_id}/cancel", response_model=JobResponse)
+async def cancel_job(
+    job_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Force-stop a queued or running job and refund reserved credits."""
+    res = await db.execute(select(Job).where(Job.id == job_id, Job.user_id == user.id))
+    job = res.scalar_one_or_none()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    if job.status in (JobStatus.QUEUED.value, JobStatus.RUNNING.value):
+        job.status = JobStatus.FAILED.value
+        job.stage = "failed"
+        job.error_message = "Cancelled by user."
+        if job.credits_reserved > 0 and job.credits_charged == 0:
+            await refund_credits(
+                db,
+                user.id,
+                job.id,
+                job.credits_reserved,
+                full_refund=True,
+                description="Full refund after user force-stop",
+            )
+        await db.commit()
+        await db.refresh(job)
+
     return JobResponse(
         id=job.id,
         vod_id=job.vod_id,

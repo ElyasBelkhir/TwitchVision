@@ -438,5 +438,10 @@ def run_clipping_pipeline(
                 )
             )
 
+        if not results:
+            raise RuntimeError(
+                "No clips could be generated (all candidate segments were muted or below quality threshold)."
+            )
+
         _emit(progress_cb, "complete", 100, f"Generated {len(results)} clips (passed gate: {len(passing)}/{len(evaluated_all)})")
         return meta, results, segments, eval_report

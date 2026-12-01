@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import {
   AIMode,
+  cancelJob,
   ChannelCategory,
   ClipLengthRange,
   createJob,
@@ -662,7 +663,7 @@ export default function StudioPage() {
             {/* Active Job Progress Card with 5-Stage Stepper */}
             {job && (
               <div className="rounded-[18px] border border-border-subtle bg-surface p-5">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     {job.status === "completed" ? (
                       <CheckCircle2 className="h-5 w-5 text-emerald-400" />
@@ -675,9 +676,29 @@ export default function StudioPage() {
                       Job {job.status}: {job.stage}
                     </span>
                   </div>
-                  <span className="font-mono text-xs text-text-muted">
-                    Reserved: {job.credits_reserved} credits ({job.progress_percent}%)
-                  </span>
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono text-xs text-text-muted">
+                      Reserved: {job.credits_reserved} credits ({job.progress_percent}%)
+                    </span>
+                    {(job.status === "queued" || job.status === "running") && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const updated = await cancelJob(job.id);
+                            setJob(updated);
+                            localStorage.removeItem(ACTIVE_JOB_KEY);
+                            fetchMe().then(setUser).catch(() => {});
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : "Failed to force stop job");
+                          }
+                        }}
+                        className="rounded-[8px] border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-xs font-semibold text-red-300 transition hover:bg-red-500/20"
+                      >
+                        Force Stop
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="mt-4 grid grid-cols-5 gap-2">

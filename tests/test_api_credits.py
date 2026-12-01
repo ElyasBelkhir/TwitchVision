@@ -33,7 +33,8 @@ async def test_client(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_auth_starter_credits_and_job_reservation(test_client):
+async def test_auth_starter_credits_and_job_reservation(test_client, monkeypatch):
+    monkeypatch.setattr("api.routers.jobs._dispatch_worker", lambda _job_id: None)
     client, session_factory = test_client
 
     # 1. Signup grants 10 starter credits
@@ -128,6 +129,7 @@ async def test_guest_preview_rate_limit_gating_and_claim(test_client, monkeypatc
 
     client, session_factory = test_client
 
+    monkeypatch.setattr("api.routers.jobs._dispatch_worker", lambda _job_id: None)
     # Avoid live Twitch network call during metadata check
     monkeypatch.setattr(
         "api.routers.jobs.fetch_vod_metadata",

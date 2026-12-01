@@ -232,6 +232,12 @@ export async function fetchJob(jobId: string) {
   return apiFetch<JobResponse>(`/v1/jobs/${jobId}`);
 }
 
+export async function cancelJob(jobId: string) {
+  return apiFetch<JobResponse>(`/v1/jobs/${jobId}/cancel`, {
+    method: "POST",
+  });
+}
+
 export async function fetchClips(jobId?: string) {
   const qs = jobId ? `?job_id=${encodeURIComponent(jobId)}` : "";
   return apiFetch<ClipItem[]>(`/v1/clips${qs}`);
