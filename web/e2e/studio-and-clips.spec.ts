@@ -243,7 +243,7 @@ test("Studio: 1-click Top Channel triggers preview and clickable HypeTimeline", 
   await expect(page.locator('input[placeholder*="twitch.tv/tarik"]')).toHaveValue(
     "https://www.twitch.tv/tarik"
   );
-  await expect(page.getByText("tarik LIVE", { exact: true })).toBeVisible();
+  await expect(page.getByText("tarik LIVE", { exact: true }).first()).toBeVisible();
 
   // HypeTimeline spike bars render; clicking recipe chip populates custom prompt
   await expect(page.getByRole("heading", { name: "Hype timeline" })).toBeVisible();
