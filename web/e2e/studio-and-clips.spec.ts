@@ -204,16 +204,15 @@ async function seedAuth(page: Page) {
   });
 }
 
-test("Landing: a first-time visitor gets from a link to clips without signing in", async ({
+test("Opening the site goes straight to Create, then from a link to clips", async ({
   page,
 }) => {
   await setupApiMocks(page, { startSignedOut: true });
   await page.goto("/");
-  await expect(
-    page.getByRole("heading", { name: /Find the moments your chat lost it/i })
-  ).toBeVisible();
+  await expect(page).toHaveURL(/\/app$/);
+  await expect(page.getByRole("heading", { name: "Paste a link, get clips" })).toBeVisible();
 
-  await page.getByPlaceholder("Paste a Twitch VOD or YouTube link").fill(
+  await page.getByPlaceholder("Paste a Twitch or YouTube link").fill(
     "https://www.twitch.tv/videos/230001"
   );
   await page.getByRole("button", { name: "Find my clips" }).click();
@@ -238,17 +237,9 @@ test("Old result links open in My clips", async ({ page }) => {
   await expect(page.getByText("INSANE 1v5 CLUTCH").first()).toBeVisible();
 });
 
-test("Landing: sample result opens without a sign-in form", async ({ page }) => {
-  await page.goto("/");
-  await page.getByRole("link", { name: /See an example result/i }).click();
-  await expect(page).toHaveURL(/\/sample/);
-  await expect(page.getByText("Raid arrival reaction")).toBeVisible();
-  await expect(page.getByPlaceholder("you@example.com")).toHaveCount(0);
-});
-
 test("Create and My clips open signed out, with no sign-in form", async ({ page }) => {
   await setupApiMocks(page, { startSignedOut: true });
-  for (const path of ["/app", "/watchlist", "/signin", "/billing", "/clips", "/timeline"]) {
+  for (const path of ["/", "/sample", "/app", "/watchlist", "/signin", "/billing", "/clips", "/timeline"]) {
     await page.goto(path);
     await expect(page.getByText(/sign in/i)).toHaveCount(0);
     await expect(

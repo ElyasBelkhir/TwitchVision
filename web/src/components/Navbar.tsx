@@ -20,7 +20,7 @@ export function Navbar() {
     <>
       {/* Mobile Top Bar */}
       <header className="sticky top-0 z-40 flex items-center justify-between border-b border-border bg-bg-raised px-4 py-3 lg:hidden">
-        <Link href="/" className="flex items-center gap-2 font-display text-sm font-bold text-text">
+        <Link href="/app" className="flex items-center gap-2 font-display text-sm font-bold text-text">
           <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent text-bg">
             <BarChart2 className="h-4 w-4" />
           </span>
@@ -54,7 +54,7 @@ export function Navbar() {
       {/* Desktop Left Sidebar */}
       <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:w-[228px] lg:flex-col lg:justify-between lg:border-r lg:border-border lg:bg-bg-raised lg:p-4">
         <div>
-          <Link href="/" className="mb-6 flex items-center gap-2.5 px-2 py-1">
+          <Link href="/app" className="mb-6 flex items-center gap-2.5 px-2 py-1">
             <span className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-accent text-bg">
               <BarChart2 className="h-4 w-4 stroke-[2.5]" />
             </span>

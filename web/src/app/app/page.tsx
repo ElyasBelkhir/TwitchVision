@@ -448,6 +448,9 @@ export default function CreatePage() {
             onSelectVod={selectVideo}
           />
         </section>
+        <p className="text-xs text-text-muted">
+          Only clip videos you own or have the creator's permission to use.
+        </p>
       </main>
     </div>
   );
