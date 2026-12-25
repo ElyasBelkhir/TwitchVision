@@ -80,14 +80,7 @@ export default function BillingPage() {
         </div>
 
         {askSignIn && !hasAccount(user) && (
-          <AuthGate
-            title="Sign in to buy a plan"
-            onSuccess={(u) => {
-              setUser(u);
-              setAskSignIn(false);
-              fetchLedger().then((l) => setEntries(l.entries)).catch(() => {});
-            }}
-          />
+          <AuthGate title="Sign in to buy a plan" />
         )}
 
         {loading ? null : (

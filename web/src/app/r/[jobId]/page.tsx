@@ -4,7 +4,13 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { Loader2 } from "lucide-react";
-import { fetchGuestJobResult, GuestJobResultResponse } from "@/lib/api";
+import {
+  claimGuestJob,
+  fetchGuestJobResult,
+  GuestJobResultResponse,
+  hasAccount,
+  loadSession,
+} from "@/lib/api";
 import { GuestResultView } from "@/components/GuestResultView";
 
 export default function GuestResultPage() {
@@ -28,7 +34,11 @@ export default function GuestResultPage() {
     const tok =
       typeof window !== "undefined" ? localStorage.getItem(`tv_guest_token:${jobId}`) : null;
     setGuestToken(tok);
-    loadResult(tok);
+    // Someone who has signed in since making these clips takes ownership of them
+    loadSession()
+      .then((user) => (tok && hasAccount(user) ? claimGuestJob(jobId, tok) : null))
+      .catch(() => {})
+      .finally(() => loadResult(tok));
   }, [jobId]);
 
   // Poll every 2.5s while queued or running
@@ -63,10 +73,6 @@ export default function GuestResultPage() {
   }
 
   return (
-    <GuestResultView
-      data={data}
-      guestToken={guestToken}
-      onClaimed={() => loadResult(guestToken)}
-    />
+    <GuestResultView data={data} />
   );
 }

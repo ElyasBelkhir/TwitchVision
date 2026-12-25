@@ -60,6 +60,13 @@ class Settings(BaseSettings):
     JWT_EXPIRE_MINUTES: int = 60 * 24 * 7
     TURNSTILE_SECRET_KEY: Optional[str] = None
 
+    # Sign-in email (any SMTP provider)
+    SMTP_HOST: Optional[str] = None
+    SMTP_PORT: int = 587
+    SMTP_USER: Optional[str] = None
+    SMTP_PASSWORD: Optional[str] = None
+    EMAIL_FROM: Optional[str] = None
+
     # Stripe Billing
     STRIPE_SECRET_KEY: Optional[str] = None
     STRIPE_WEBHOOK_SECRET: Optional[str] = None
@@ -93,7 +100,7 @@ class Settings(BaseSettings):
     GUEST_TOTAL_DAILY_RUN_LIMIT: int = 0  # all guests together
     GUEST_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 90
     CACHE_TTL_HOURS: int = 72
-    ADMIN_EMAILS: str = "belkhirelyas@gmail.com"
+    ADMIN_EMAILS: str = ""  # comma-separated; set in the environment, never here
 
 
 def is_admin_email(email: str) -> bool:

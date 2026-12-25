@@ -3,7 +3,7 @@ import pytest
 
 from api.models_db import Clip, VodCache
 from core.config import get_settings
-from tests.test_api_credits import test_client  # noqa: F401
+from tests.test_api_credits import sign_in, test_client  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -95,7 +95,7 @@ async def test_total_guest_limit(test_client, monkeypatch):  # noqa: F811
 
 
 @pytest.mark.asyncio
-async def test_sign_in_keeps_guest_work(test_client):  # noqa: F811
+async def test_sign_in_keeps_guest_work(test_client, monkeypatch):  # noqa: F811
     client, session_factory = test_client
     guest = await _guest(client)
     job_id = (await _run(client, guest, 1000000000)).json()["id"]
@@ -106,13 +106,13 @@ async def test_sign_in_keeps_guest_work(test_client):  # noqa: F811
                  end_time=30, duration_seconds=30, r2_key="c.mp4")
         )
         await db.commit()
-    login = await client.post("/v1/auth/login", json={"email": "a@example.com"}, headers=guest)
+    login = await sign_in(client, monkeypatch, "a@example.com", guest)
     account = {"Authorization": f"Bearer {login.json()['access_token']}"}
     assert [j["id"] for j in (await client.get("/v1/jobs", headers=account)).json()] == [job_id]
     assert len((await client.get("/v1/clips", headers=account)).json()) == 1
 
     # Signing in from one account to another must not move anything
-    await client.post("/v1/auth/login", json={"email": "b@example.com"}, headers=account)
+    await sign_in(client, monkeypatch, "b@example.com", account)
     assert len((await client.get("/v1/clips", headers=account)).json()) == 1
 
 
