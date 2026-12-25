@@ -4,6 +4,7 @@ from pathlib import Path
 
 from nltk.sentiment.vader import SentimentIntensityAnalyzer
 
+from core import hype
 from core.hype import (
     analyze_audio_energy,
     analyze_chat_hype,
@@ -227,3 +228,15 @@ def test_analyze_audio_energy_and_fetch_emotes_graceful(tmp_path: Path, monkeypa
     monkeypatch.setattr("core.ingest.httpx.Client", boom)
     assert fetch_channel_emotes("some_channel") == set()
     assert fetch_channel_emotes("") == set()
+
+
+def test_word_list_download_retries_after_a_failure(monkeypatch):
+    def _missing(_path):
+        raise LookupError
+
+    results = iter([False, False, True])
+    monkeypatch.setattr("core.hype.nltk.data.find", _missing)
+    monkeypatch.setattr("core.hype.nltk.download", lambda *_a, **_k: next(results))
+    monkeypatch.setattr("core.hype.time.sleep", lambda _s: None)
+    hype._ensure_vader_lexicon()
+    assert next(results, None) is None  # stopped on the third, successful try
