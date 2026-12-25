@@ -15,11 +15,14 @@ from core.config import is_admin_email
 from core.models import AIMode, ScanMode
 
 TIER_MAX_VOD_HOURS = {
-    SubscriptionTier.GUEST.value: 4.0,
+    SubscriptionTier.GUEST.value: 24.0,
     SubscriptionTier.FREE.value: 2.0,
     SubscriptionTier.CREATOR.value: 6.0,
     SubscriptionTier.PRO.value: 12.0,
 }
+
+# A custom search transcribes the whole video, so time and cost grow with its length
+GUEST_MAX_CUSTOM_SEARCH_HOURS = 4.0
 
 TIER_MAX_CLIPS = {
     SubscriptionTier.GUEST.value: 3,
@@ -66,7 +69,7 @@ def validate_tier_limits(tier: str, duration_seconds: float, max_clips: int, ai_
     max_hours = TIER_MAX_VOD_HOURS.get(tier, 2.0)
     if duration_seconds > max_hours * 3600.0 + 60.0:
         raise TierLimitExceededError(
-            f"VOD exceeds {max_hours:.0f}h limit for '{tier}' tier. Upgrade to process longer VODs."
+            f"Videos can be up to {max_hours:.0f} hours long. Pick a shorter time window to scan part of it."
         )
 
     max_allowed_clips = TIER_MAX_CLIPS.get(tier, 3)

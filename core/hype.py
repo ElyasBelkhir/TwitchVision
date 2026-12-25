@@ -7,8 +7,10 @@ Replaces raw VADER thresholds with:
 - Reaction-lag lookback [-20s, +15s] around spike peak
 """
 import json
+import logging
 import re
 import subprocess
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -20,10 +22,25 @@ from nltk.sentiment.vader import SentimentIntensityAnalyzer
 from core.config import get_settings
 from core.models import ChatMessage, HypeMoment
 
-try:
-    nltk.data.find("sentiment/vader_lexicon.zip")
-except LookupError:
-    nltk.download("vader_lexicon", quiet=True)
+logger = logging.getLogger(__name__)
+
+
+
+def _ensure_vader_lexicon(attempts: int = 4) -> None:
+    """Download the sentiment word list if it's missing. One failed download shouldn't fail a run."""
+    try:
+        nltk.data.find("sentiment/vader_lexicon.zip")
+        return
+    except LookupError:
+        pass
+    for attempt in range(attempts):
+        if nltk.download("vader_lexicon", quiet=True):
+            return
+        time.sleep(2**attempt)
+    logger.warning("Could not download the sentiment word list")
+
+
+_ensure_vader_lexicon()
 
 # Weighted Twitch reaction lexicon (case-insensitive token match)
 TWITCH_EMOTE_WEIGHTS: Dict[str, float] = {
