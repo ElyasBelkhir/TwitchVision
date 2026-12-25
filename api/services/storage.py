@@ -4,7 +4,7 @@ Handles MP4/thumbnail uploads, cached chat/transcript JSON, and presigned downlo
 """
 import json
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional, Tuple
 
 import boto3
 from botocore.config import Config as BotoConfig
@@ -68,11 +68,27 @@ class R2Storage:
         resp = self._client.get_object(Bucket=self.bucket, Key=r2_key)
         return json.loads(resp["Body"].read().decode("utf-8"))
 
-    def presigned_url(self, r2_key: str, expires_in: Optional[int] = None) -> str:
+    def stream(self, r2_key: str) -> Tuple[Iterator[bytes], int]:
+        """The file's bytes in chunks, and its size."""
+        if not self._client:
+            raise FileNotFoundError(r2_key)
+        resp = self._client.get_object(Bucket=self.bucket, Key=r2_key)
+        return resp["Body"].iter_chunks(256 * 1024), resp["ContentLength"]
+
+    def presigned_url(
+        self,
+        r2_key: str,
+        expires_in: Optional[int] = None,
+        download_name: Optional[str] = None,
+    ) -> str:
+        """A temporary link. With download_name, browsers save the file instead of playing it."""
         if not self._client:
             return f"/local-media/{r2_key}"
+        params = {"Bucket": self.bucket, "Key": r2_key}
+        if download_name:
+            params["ResponseContentDisposition"] = f'attachment; filename="{download_name}"'
         return self._client.generate_presigned_url(
             "get_object",
-            Params={"Bucket": self.bucket, "Key": r2_key},
+            Params=params,
             ExpiresIn=expires_in or self.ttl,
         )

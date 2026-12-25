@@ -335,3 +335,46 @@ test("Clips: Visual Trim Studio modal loads context, toggles safe zone, and queu
   await page.getByRole("button", { name: /Re-Render at 1080p/i }).click();
   await expect(page.getByText(/Re-render queued on Modal/i)).toBeVisible();
 });
+
+test.describe("Posting from a phone", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 812 } });
+
+  async function openClips(page: Page, firstShareFails: boolean) {
+    await seedAuth(page);
+    await setupApiMocks(page);
+    await page.route("**/v1/clips/clip_1/file", (r) =>
+      r.fulfill({ contentType: "video/mp4", body: "mp4-bytes" })
+    );
+    await page.addInitScript((fail) => {
+      const shared: unknown[] = [];
+      Object.assign(window, { shared });
+      let calls = 0;
+      navigator.canShare = () => true;
+      navigator.share = async (data) => {
+        calls += 1;
+        if (fail && calls === 1) throw new DOMException("expired tap", "NotAllowedError");
+        const file = data!.files![0];
+        shared.push({ keys: Object.keys(data!), type: file.type, text: await file.text() });
+      };
+    }, firstShareFails);
+    await page.goto("/clips");
+  }
+
+  const expected = [{ keys: ["files"], type: "video/mp4", text: "mp4-bytes" }];
+  const shared = (page: Page) =>
+    page.evaluate(() => (window as unknown as { shared: unknown[] }).shared);
+
+  test("hands the video file to the share menu", async ({ page }) => {
+    await openClips(page, false);
+    await expect(page.getByRole("button", { name: "TikTok" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Post clip" }).tap();
+    await expect.poll(() => shared(page)).toEqual(expected);
+  });
+
+  test("asks for a second tap when loading outlasts the first", async ({ page }) => {
+    await openClips(page, true);
+    await page.getByRole("button", { name: "Post clip" }).tap();
+    await page.getByRole("button", { name: "Ready. Tap to pick an app" }).tap();
+    await expect.poll(() => shared(page)).toEqual(expected);
+  });
+});

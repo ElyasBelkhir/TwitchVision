@@ -1,13 +1,16 @@
 """
 Clips Router:
 - List user's generated clips with presigned Cloudflare R2 URLs
+- Serve a clip's MP4 to the web app, for the phone share menu
 - Submit thumbs up/down feedback
 - Trim & Re-Render clip with custom bounds, hook caption, and caption style (1 credit)
 - Push clip directly to a Discord webhook
 """
+import re
 from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,6 +49,11 @@ class DiscordPushRequest(BaseModel):
     webhook_url: str
 
 
+def _file_name(channel: Optional[str], rank: int) -> str:
+    prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", channel or "").strip("_")
+    return f"{prefix}_clip_{rank}.mp4" if prefix else f"clip_{rank}.mp4"
+
+
 def _dispatch_rerender(
     clip_id: str,
     start_time: float,
@@ -70,6 +78,18 @@ def _dispatch_rerender(
         )
     except Exception:
         pass
+
+
+async def _own_clip(
+    clip_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Clip:
+    res = await db.execute(select(Clip).where(Clip.id == clip_id, Clip.user_id == user.id))
+    clip = res.scalar_one_or_none()
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    return clip
 
 
 @router.get("")
@@ -111,11 +131,26 @@ async def list_clips(
             "transcription": c.transcription,
             "caption_style": getattr(c, "caption_style", "bold_yellow"),
             "video_url": storage.presigned_url(c.r2_key),
+            "download_url": storage.presigned_url(
+                c.r2_key, download_name=_file_name(channel, c.rank)
+            ),
             "thumbnail_url": storage.presigned_url(c.thumbnail_r2_key) if c.thumbnail_r2_key else None,
             "user_feedback": c.user_feedback,
         }
         for c, preset, channel, title in rows
     ]
+
+
+@router.get("/{clip_id}/file")
+def get_clip_file(clip: Clip = Depends(_own_clip)):
+    """The clip's MP4. The share menu needs the file itself, which a page can't read from R2."""
+    try:
+        chunks, size = R2Storage().stream(clip.r2_key)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail="Could not load the clip file") from e
+    return StreamingResponse(
+        chunks, media_type="video/mp4", headers={"Content-Length": str(size)}
+    )
 
 
 @router.post("/{clip_id}/feedback")
