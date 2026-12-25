@@ -185,7 +185,9 @@ def build_video_filter(
             f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
             f"crop={out_w}:{out_h}[vbase]"
         )
-    elif layout_mode != "game_only" and wide_action:
+    elif layout_mode != "game_only" and wide_action and not (
+        cam_box and webcam.quadrant != WebcamQuadrant.CENTER_CAM
+    ):
         chain = (
             f"[0:v]split=2[vbg][vfg];"
             f"[vbg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"

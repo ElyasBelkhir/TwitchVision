@@ -245,3 +245,9 @@ def test_hq_segment_is_cut_exactly(tmp_path: Path):
     )
     # A stream copy would start at the keyframe before 9.5s and run long
     assert abs(float(probe.stdout) - 5.0) < 0.2
+
+
+def test_facecam_split_wins_over_wide_action():
+    cam = WebcamRegion(quadrant=WebcamQuadrant.BOTTOM_RIGHT, x=0.75, y=0.7, w=0.2, h=0.25)
+    assert "vstack" in build_video_filter(1920, 1080, cam, wide_action=True)
+    assert "boxblur" in build_video_filter(1920, 1080, WebcamRegion(), wide_action=True)

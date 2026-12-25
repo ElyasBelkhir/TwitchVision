@@ -235,7 +235,8 @@ def run_clipping_pipeline(
                 )
         else:
             _emit(progress_cb, "transcribe", 40, "Listening to the moments chat reacted to...")
-            top_moments = hype_moments[: settings.MAX_CANDIDATE_WINDOWS]
+            # Fewer than a described search: every window here costs transcription allowance
+            top_moments = hype_moments[: min(12, settings.MAX_CANDIDATE_WINDOWS)]
             for idx, m in enumerate(top_moments):
                 win_start, win_end = peak_window(
                     m.peak_time, effective_end, target_duration_range, is_replay_peak=m.message_count == 0

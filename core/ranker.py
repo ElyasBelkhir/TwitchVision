@@ -562,7 +562,8 @@ Watch and listen to all of it, then:
 2. standalone_approved=false if a stranger would be lost, the exciting part is off screen or never arrives, or it is filler: thanking subs or donations, sponsor reads, menus, waiting, or small talk.
 3. CUT it to {target_duration_range}s. payoff_offset_sec is when the punchline, play or key line lands. trim_start_offset_sec is the latest point where the setup still makes sense: the first second must already be interesting, so skip dead air and never start mid-sentence. trim_end_offset_sec is right after the reaction to the payoff, on a finished sentence. All are 0 to {cand_dur:.1f}, in seconds.
 4. is_passive_react=true if it is mostly someone else's video or TV with little from the streamer. Estimate streamer_active_ratio (0.0 to 1.0).
-5. wide_action=true if cropping to a vertical strip would cut off what matters.
+5. wide_action=true only for real-life footage where people move across the whole frame. \
+It is false for gameplay, websites and anything with a webcam inset.
 6. WEBCAM: only when a small camera inset sits on top of a game or screen, give its webcam_quadrant and webcam_box_2d as [ymin, xmin, ymax, xmax] on a 0-1000 grid, tight to the inset. If the camera fills the picture or there is none, use none.
 7. hook_caption: 3 to 6 punchy words that make someone stop scrolling, without giving away the payoff. proof_of_humor: one plain sentence on what happens and why it works. Describe only what is in this video.
 """

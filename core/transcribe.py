@@ -10,7 +10,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import List
 
-from groq import APIConnectionError, BadRequestError, Groq, InternalServerError, RateLimitError
+from groq import (
+    APIConnectionError,
+    APIStatusError,
+    BadRequestError,
+    Groq,
+    InternalServerError,
+    RateLimitError,
+)
 
 from core.config import get_settings
 from core.models import HypeMoment, TranscriptSegment, TranscriptWord
@@ -18,7 +25,15 @@ from core.models import HypeMoment, TranscriptSegment, TranscriptWord
 logger = logging.getLogger(__name__)
 
 MAX_GROQ_BYTES = 24 * 1024 * 1024  # Safe margin below 25 MB free-tier cap
+MAX_RETRY_WAIT_SEC = 90.0  # a longer wait means the hourly allowance is gone
+QUOTA_MESSAGE = (
+    "The transcription service's hourly limit is used up. Try again later, or try a shorter video."
+)
 MIN_AUDIO_BYTES = 1024  # Guard against empty/header-only MP3s from muted segments
+
+
+class TranscriptionQuotaError(RuntimeError):
+    """The account's audio allowance can't cover this request right now."""
 
 
 class InvalidMediaError(ValueError):
@@ -120,8 +135,12 @@ def _transcribe_single_chunk(
             if "invalid_media_file" in msg or "could not process file" in msg:
                 raise InvalidMediaError(f"Groq rejected media file {chunk_path.name}: {e}") from e
             raise
-        except (RateLimitError, InternalServerError, APIConnectionError) as e:
-            if attempt >= max_attempts - 1:
+        except (APIStatusError, APIConnectionError) as e:
+            status = getattr(e, "status_code", None)
+            # 413: this one request is bigger than the whole hourly allowance
+            if status == 413:
+                raise TranscriptionQuotaError(QUOTA_MESSAGE) from e
+            if not isinstance(e, (RateLimitError, InternalServerError, APIConnectionError)):
                 raise
             retry_after = None
             response = getattr(e, "response", None)
@@ -132,6 +151,12 @@ def _transcribe_single_chunk(
                         retry_after = float(raw_ra)
                     except ValueError:
                         retry_after = None
+            if isinstance(e, RateLimitError) and (
+                attempt >= max_attempts - 1 or (retry_after or 0.0) > MAX_RETRY_WAIT_SEC
+            ):
+                raise TranscriptionQuotaError(QUOTA_MESSAGE) from e
+            if attempt >= max_attempts - 1:
+                raise
             delay = max(retry_after or 0.0, 2.0 * (2 ** attempt)) + random.uniform(0.2, 1.0)
             logger.warning(
                 "Groq Whisper transient error (%s) on %s; retrying in %.1fs (attempt %d/%d)",
