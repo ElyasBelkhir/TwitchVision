@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
-from groq import BadRequestError, RateLimitError
+from groq import APIStatusError, BadRequestError, RateLimitError
 
 from core.models import (
     AIMode,
@@ -19,7 +19,12 @@ from core.models import (
     VodMetadata,
 )
 from core.pipeline import run_clipping_pipeline
-from core.transcribe import InvalidMediaError, _transcribe_single_chunk, transcribe_audio_file
+from core.transcribe import (
+    InvalidMediaError,
+    TranscriptionQuotaError,
+    _transcribe_single_chunk,
+    transcribe_audio_file,
+)
 
 
 def _make_httpx_response(status_code: int, headers: dict | None = None) -> httpx.Response:
@@ -182,3 +187,17 @@ def test_pipeline_skips_muted_transcribe_moment_and_continues(tmp_path: Path):
     assert clips[0].clip.candidate_id == 1
     assert clips[0].clip.overall_score == 8.5
     assert report.vod_id == "123456"
+
+
+@pytest.mark.parametrize("status", [413, 429])
+def test_used_up_allowance_gives_a_plain_message(tmp_path: Path, status: int):
+    audio = tmp_path / "a.mp3"
+    audio.write_bytes(b"ID3" + b"\x00" * 2048)
+    response = _make_httpx_response(status, headers={"retry-after": "1800"})
+    cls = RateLimitError if status == 429 else APIStatusError
+    client = MagicMock()
+    client.audio.transcriptions.create.side_effect = cls(message="limit org_123", response=response, body=None)
+
+    with pytest.raises(TranscriptionQuotaError, match="hourly limit"):
+        _transcribe_single_chunk(client, audio, "whisper-large-v3-turbo", 0.0, "en")
+    assert client.audio.transcriptions.create.call_count == 1
