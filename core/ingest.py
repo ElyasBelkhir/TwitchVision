@@ -495,6 +495,7 @@ def parse_vtt_subtitles(vtt_path: Path) -> list[TranscriptSegment]:
     segments: list[TranscriptSegment] = []
 
     lines = content.splitlines()
+    previous_lines: list[str] = []
     i = 0
     while i < len(lines):
         line = lines[i].strip()
@@ -515,8 +516,13 @@ def parse_vtt_subtitles(vtt_path: Path) -> list[TranscriptSegment]:
                 text_lines.append(cleaned)
             i += 1
 
-        text = " ".join(text_lines).strip()
+        # Auto-captions roll: each cue repeats the line before it
+        fresh = text_lines[1:] if previous_lines and text_lines[:1] == previous_lines[-1:] else text_lines
+        previous_lines = text_lines or previous_lines
+        text = " ".join(fresh).strip()
         if not text:
+            if text_lines and segments:
+                segments[-1].end = max(segments[-1].end, end)
             continue
 
         if segments and text == segments[-1].text:
@@ -727,7 +733,12 @@ def extract_hls_segment(
             "-c:a", "aac", "-b:a", "96k",
         ])
     else:
-        cmd.extend(["-c", "copy", "-avoid_negative_ts", "1"])
+        # Re-encode: a stream copy starts at the keyframe before start_time, which puts
+        # captions and trim points seconds out of step with the picture.
+        cmd.extend([
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "17",
+            "-c:a", "aac", "-b:a", "192k",
+        ])
 
     cmd.append(str(output_path))
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)

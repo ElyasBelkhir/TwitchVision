@@ -79,6 +79,7 @@ class HypeMoment(BaseModel):
     peak_sentiment: float = 0.0
     message_count: int = 0
     top_emotes: List[str] = Field(default_factory=list)
+    sample_messages: List[str] = Field(default_factory=list)
     audio_rms_db: Optional[float] = None
     composite_score: float = 0.0
 
@@ -180,6 +181,8 @@ class PipelineEvalReport(BaseModel):
     clips_passed_gate: int = 0
     avg_selected_score: float = 0.0
     avg_selected_confidence: float = 0.0
+    # False when only parts of the video were transcribed, so the transcript must not be reused
+    transcript_covers_video: bool = False
     candidates: List[CandidateEvalRecord] = Field(default_factory=list)
 
 

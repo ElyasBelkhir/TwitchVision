@@ -3,6 +3,7 @@ import json
 import subprocess
 from pathlib import Path
 
+from core.ingest import extract_hls_segment
 from core.models import CaptionStyle, RankedClip, TranscriptWord, WebcamQuadrant, WebcamRegion
 from core.render import (
     build_video_filter,
@@ -222,3 +223,25 @@ def test_render_vertical_caption_style_none(tmp_path: Path):
     assert not out.with_suffix(".ass").exists()
     info = verify_rendered_clip(mp4_path)
     assert (info["width"], info["height"]) == (1080, 1920)
+
+
+def test_captions_break_at_pauses_without_overlapping(tmp_path: Path):
+    words = [
+        TranscriptWord(word="wait", start=1.0, end=1.3),
+        TranscriptWord(word="what", start=4.0, end=4.3),
+    ]
+    out = generate_ass_subtitles(words, 0.0, 10.0, tmp_path / "s.ass")
+    lines = [ln for ln in out.read_text().splitlines() if ln.startswith("Dialogue")]
+    assert len(lines) == 2
+    assert lines[0].endswith("WAIT") and lines[1].endswith("WHAT")
+
+
+def test_hq_segment_is_cut_exactly(tmp_path: Path):
+    src = _make_synthetic_source(tmp_path / "src.mp4", duration=20)
+    out = extract_hls_segment(str(src), tmp_path / "seg.mp4", 9.5, 5.0)
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(out)],
+        capture_output=True, text=True,
+    )
+    # A stream copy would start at the keyframe before 9.5s and run long
+    assert abs(float(probe.stdout) - 5.0) < 0.2

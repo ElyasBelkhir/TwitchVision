@@ -244,6 +244,11 @@ def detect_hype_moments(
         top_emotes = [e for e, _ in emote_counter.most_common(4)]
         comedy_boost = min(comedy_hits / max(1, len(win_messages)), 1.0) if preset == "funniest" else 0.0
 
+        peak_texts = Counter(
+            m.text.strip()[:40] for m in win_slice[peak_offset] if not m.text.startswith("!")
+        )
+        sample_messages = [t for t, _ in peak_texts.most_common(5)]
+
         z_norm = min(max(zscore / 8.0, 0.0), 1.0)
         vader_norm = min(max((avg_sentiment + 1.0) / 2.0, 0.0), 1.0)
         composite = (
@@ -270,6 +275,7 @@ def detect_hype_moments(
                 peak_sentiment=peak_sentiment,
                 message_count=len(win_messages),
                 top_emotes=top_emotes,
+                sample_messages=sample_messages,
                 composite_score=composite,
             )
         )
@@ -317,6 +323,7 @@ def _merge_overlapping(
                 peak_sentiment=max(prev.peak_sentiment, cur.peak_sentiment),
                 message_count=max(prev.message_count, cur.message_count),
                 top_emotes=stronger.top_emotes,
+                sample_messages=stronger.sample_messages,
                 composite_score=max(prev.composite_score, cur.composite_score),
             )
         else:
@@ -425,6 +432,9 @@ def detect_youtube_heatmap_moments(
     for start, end, val in parsed_entries:
         score = min(max(val / scale, 0.0), 1.0)
         peak_time = (start + end) / 2.0
+        # The opening seconds are always "most replayed" because people restart videos
+        if vod_duration > 600.0 and peak_time < 30.0:
+            continue
         clip_start = max(0.0, peak_time - 15.0)
         clip_end = min(vod_duration, peak_time + 20.0)
         candidates.append(

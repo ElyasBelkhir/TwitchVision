@@ -38,6 +38,9 @@ worker_image = (
 )
 
 
+FULL_TRANSCRIPT_NAME = "transcript_full.json"
+
+
 async def _run_job_async(job_id: str) -> None:
     from sqlalchemy import select
 
@@ -74,7 +77,12 @@ async def _run_job_async(job_id: str) -> None:
         cached_segments = None
         cache_res = await db.execute(select(VodCache).where(VodCache.vod_id == job.vod_id))
         vod_cache = cache_res.scalar_one_or_none()
-        had_cache = bool(vod_cache and vod_cache.transcript_r2_key)
+        # Older cache files could hold only a few short windows, which broke later searches
+        had_cache = bool(
+            vod_cache
+            and vod_cache.transcript_r2_key
+            and vod_cache.transcript_r2_key.endswith(FULL_TRANSCRIPT_NAME)
+        )
         if had_cache and storage.enabled:
             raw_segs = storage.download_json(vod_cache.transcript_r2_key)
             if raw_segs:
@@ -145,8 +153,8 @@ async def _run_job_async(job_id: str) -> None:
 
         # Upload transcript cache + rendered MP4s & thumbnails to R2 before opening DB session
         t_key = None
-        if segments and storage.enabled and not had_cache:
-            t_key = f"cache/{job_cfg['vod_id']}/transcript.json"
+        if segments and storage.enabled and not had_cache and _eval_report.transcript_covers_video:
+            t_key = f"cache/{job_cfg['vod_id']}/{FULL_TRANSCRIPT_NAME}"
             storage.upload_json([s.model_dump() for s in segments], t_key)
 
         owner_prefix = job_cfg["user_id"] or f"guest/{job_cfg['guest_session_id']}"
@@ -216,6 +224,8 @@ async def _run_job_async(job_id: str) -> None:
                             "audio_score": item.clip.audio_score,
                             "virality_score": item.clip.virality_score,
                             "intent_match_score": item.clip.intent_match_score,
+                            # Kept so a trim re-render can use the same facecam layout
+                            "webcam": item.clip.webcam.model_dump(mode="json"),
                         },
                         hook_caption=item.clip.hook_caption,
                         proof_of_humor=item.clip.proof_of_humor,
@@ -275,7 +285,7 @@ async def _run_job_async(job_id: str) -> None:
     image=worker_image,
     cpu=4,
     memory=4096,
-    timeout=900,
+    timeout=1500,
     secrets=[modal.Secret.from_name("twitchvision-secrets")],
 )
 def process_vod_job(job_id: str) -> None:
@@ -299,9 +309,15 @@ async def _run_rerender_async(
     from api.db import AsyncSessionLocal
     from api.models_db import WATERMARKED_TIERS, Clip, Job, User
     from api.services.storage import R2Storage
-    from core.ingest import download_youtube_media, extract_hls_segment, fetch_vod_metadata
-    from core.models import CaptionStyle, RankedClip
+    from core.ingest import (
+        download_youtube_media,
+        extract_audio_mp3,
+        extract_hls_segment,
+        fetch_vod_metadata,
+    )
+    from core.models import CaptionStyle, RankedClip, WebcamRegion
     from core.render import render_vertical_clip
+    from core.transcribe import transcribe_audio_file
 
     storage = R2Storage()
     async with AsyncSessionLocal() as db:
@@ -341,7 +357,18 @@ async def _run_rerender_async(
                 overall_score=clip_row.overall_score,
                 confidence=clip_row.confidence,
                 hook_caption=hook_caption,
+                webcam=WebcamRegion(**((clip_row.signals_json or {}).get("webcam") or {})),
             )
+            if CaptionStyle(caption_style) != CaptionStyle.NONE:
+                try:
+                    audio = extract_audio_mp3(str(hq_seg), tmp_dir / "clip.mp3")
+                    ranked.words = [
+                        w.model_copy(update={"start": w.start + start_time, "end": w.end + start_time})
+                        for seg in transcribe_audio_file(audio)
+                        for w in seg.words
+                    ]
+                except Exception as exc:
+                    print(f"[rerender={clip_id}] captions unavailable: {exc}")
             out_mp4 = tmp_dir / f"rerender_{clip_row.id}.mp4"
             style = CaptionStyle(caption_style)
             mp4_path, thumb_path = render_vertical_clip(

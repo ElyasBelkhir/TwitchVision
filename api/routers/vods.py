@@ -3,9 +3,12 @@ VOD Preview & Credit Estimator Router (0-credit free chat hype scan).
 """
 import asyncio
 import json
+import logging
+import re
 import subprocess
 import tempfile
 import time
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import List
 
@@ -32,6 +35,7 @@ from core.ingest import (
 from core.models import AIMode, HypeMoment, ScanMode
 
 router = APIRouter(prefix="/v1/vods", tags=["vods"])
+logger = logging.getLogger(__name__)
 
 FEATURED_CHANNELS: dict[str, str] = {
     "tarik": "gaming",
@@ -122,10 +126,62 @@ async def list_top_channels():
     return results
 
 
+_LOGIN_RE = re.compile(r"[A-Za-z0-9_]{3,25}")
+
+_SUGGEST_GQL = """
+query($q: String!, $compact: String!) {
+  searchUsers(userQuery: $q, first: 6) { edges { node { login } } }
+  searchSuggestions(queryFragment: $q) { edges { node { text } } }
+  joined: searchSuggestions(queryFragment: $compact) { edges { node { text } } }
+}
+"""
+
+_CHANNELS_BY_LOGIN_GQL = """
+query($logins: [String!]) {
+  users(logins: $logins) {
+    login
+    displayName
+    profileImageURL(width: 70)
+    followers { totalCount }
+    stream { id viewersCount title game { name } }
+    videos(first: 5, type: ARCHIVE) {
+      edges { node { id title lengthSeconds createdAt } }
+    }
+  }
+}
+"""
+
+
+def _direct_hits(data: dict) -> set[str]:
+    edges = (data.get("searchUsers") or {}).get("edges") or []
+    return {(((e or {}).get("node") or {}).get("login") or "").lower() for e in edges}
+
+
+def _channel_logins(data: dict, compact: str) -> list[str]:
+    """Logins worth looking up: exact guess, Twitch's user search, then its type-ahead."""
+    found: list[str] = [compact] if _LOGIN_RE.fullmatch(compact) else []
+    for edge in (data.get("searchUsers") or {}).get("edges") or []:
+        found.append(((edge or {}).get("node") or {}).get("login") or "")
+    for key in ("searchSuggestions", "joined"):
+        for edge in (data.get(key) or {}).get("edges") or []:
+            found.append(((edge or {}).get("node") or {}).get("text") or "")
+    return list(dict.fromkeys(x.lower() for x in found if _LOGIN_RE.fullmatch(x)))[:20]
+
+
+def _match_tier(login: str, compact: str) -> int:
+    name = login.lower().replace("_", "")
+    wanted = compact.replace("_", "")
+    if name == wanted:
+        return 2
+    if name.startswith(wanted) or SequenceMatcher(None, name, wanted).ratio() >= 0.75:
+        return 1
+    return 0
+
+
 @router.get("/search")
 async def search_channels(q: str):
-    """Search any Twitch streamer and return live status + their last 5 archived VODs (cached 60s)."""
-    query_str = (q or "").strip().lower()
+    """Find a Twitch streamer by name (partial or slightly misspelled) with recent VODs (cached 60s)."""
+    query_str = (q or "").strip().lower().lstrip("@")
     if len(query_str) < 2:
         return []
 
@@ -134,57 +190,61 @@ async def search_channels(q: str):
     if cached and now - cached["ts"] < 60.0:
         return cached["data"]
 
-    gql = """
-    query($q: String!) {
-      searchUsers(userQuery: $q, first: 6) {
-        edges {
-          node {
-            login
-            displayName
-            profileImageURL(width: 70)
-            stream { id viewersCount title game { name } }
-            videos(first: 5, type: ARCHIVE) {
-              edges { node { id title lengthSeconds createdAt } }
-            }
-          }
-        }
-      }
-    }
-    """
-    results = []
+    compact = re.sub(r"[^a-z0-9_]", "", query_str)
+    first_word = re.sub(r"[^a-z0-9_]", "", query_str.split()[0])
+    ranked: list[tuple[int, int, dict]] = []
     try:
         async with httpx.AsyncClient(
             timeout=8.0, headers={"Client-ID": TWITCH_PUBLIC_CLIENT_ID}
         ) as client:
             resp = await client.post(
                 "https://gql.twitch.tv/gql",
-                json={"query": gql, "variables": {"q": query_str}},
+                json={"query": _SUGGEST_GQL, "variables": {"q": query_str, "compact": compact or query_str}},
             )
-            if resp.status_code == 200:
-                edges = (
-                    ((resp.json().get("data") or {}).get("searchUsers") or {}).get("edges")
-                    or []
+            data = (resp.json().get("data") or {}) if resp.status_code == 200 else {}
+            direct = _direct_hits(data)
+            logins = _channel_logins(data, compact) if data else []
+            # "tarik valorant": the first word is usually the streamer
+            if first_word != compact and _LOGIN_RE.fullmatch(first_word):
+                logins = [*logins, first_word]
+            users = []
+            if logins:
+                resp = await client.post(
+                    "https://gql.twitch.tv/gql",
+                    json={"query": _CHANNELS_BY_LOGIN_GQL, "variables": {"logins": logins}},
                 )
-                for edge in edges:
-                    node = (edge or {}).get("node") or {}
-                    login = node.get("login")
-                    if not login:
-                        continue
-                    stream = node.get("stream")
-                    vod_edges = ((node.get("videos") or {}).get("edges")) or []
-                    recent_vods = [
-                        {
-                            "id": str(v["node"]["id"]),
-                            "title": v["node"].get("title") or f"VOD {v['node']['id']}",
-                            "duration_seconds": float(v["node"].get("lengthSeconds") or 0),
-                            "created_at": v["node"].get("createdAt") or "",
-                        }
-                        for v in vod_edges
-                        if (v or {}).get("node") and v["node"].get("id")
-                    ]
-                    if not stream and not recent_vods:
-                        continue
-                    results.append(
+                if resp.status_code == 200:
+                    users = (resp.json().get("data") or {}).get("users") or []
+
+            for node in users:
+                login = (node or {}).get("login")
+                if not login:
+                    continue
+                stream = node.get("stream")
+                vod_edges = ((node.get("videos") or {}).get("edges")) or []
+                recent_vods = [
+                    {
+                        "id": str(v["node"]["id"]),
+                        "title": v["node"].get("title") or f"VOD {v['node']['id']}",
+                        "duration_seconds": float(v["node"].get("lengthSeconds") or 0),
+                        "created_at": v["node"].get("createdAt") or "",
+                    }
+                    for v in vod_edges
+                    if (v or {}).get("node") and v["node"].get("id")
+                ]
+                if not stream and not recent_vods:
+                    continue
+                followers = (node.get("followers") or {}).get("totalCount") or 0
+                tier = _match_tier(login, compact)
+                if not tier and first_word != compact and _match_tier(login, first_word) == 2:
+                    tier = 1
+                # Twitch pads suggestions with popular channels that have nothing to do with the query
+                if not tier and login.lower() not in direct:
+                    continue
+                ranked.append(
+                    (
+                        tier,
+                        followers,
                         {
                             "login": login,
                             "display_name": node.get("displayName") or login,
@@ -194,12 +254,16 @@ async def search_channels(q: str):
                             "stream_title": (stream or {}).get("title") or "",
                             "game_name": ((stream or {}).get("game") or {}).get("name") or "",
                             "recent_vods": recent_vods,
-                        }
+                        },
                     )
+                )
     except Exception:
-        pass
+        logger.warning("Channel search failed", exc_info=True)
 
-    _SEARCH_CACHE[query_str] = {"ts": now, "data": results}
+    ranked.sort(key=lambda r: (r[0], r[1]), reverse=True)
+    results = [r[2] for r in ranked[:6]]
+    if results:
+        _SEARCH_CACHE[query_str] = {"ts": now, "data": results}
     return results
 
 

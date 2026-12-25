@@ -6,6 +6,7 @@ import logging
 import random
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import List
 
@@ -71,21 +72,22 @@ def transcribe_audio_file(
     if res.returncode != 0:
         raise RuntimeError(f"FFmpeg audio chunking failed: {res.stderr[-400:]}")
 
-    all_segments: List[TranscriptSegment] = []
-    chunks = sorted(chunk_dir.glob("chunk_*.mp3"))
-    for idx, chunk in enumerate(chunks):
-        chunk_offset = offset_seconds + (idx * chunk_duration_sec)
-        segs = _transcribe_single_chunk(
-            client=client,
-            chunk_path=chunk,
-            model=settings.GROQ_WHISPER_MODEL,
-            offset_seconds=chunk_offset,
-            language=language,
-        )
-        all_segments.extend(segs)
-        chunk.unlink(missing_ok=True)
+    def _run(item: tuple[int, Path]) -> List[TranscriptSegment]:
+        idx, chunk = item
+        try:
+            return _transcribe_single_chunk(
+                client=client,
+                chunk_path=chunk,
+                model=settings.GROQ_WHISPER_MODEL,
+                offset_seconds=offset_seconds + (idx * chunk_duration_sec),
+                language=language,
+            )
+        finally:
+            chunk.unlink(missing_ok=True)
 
-    return all_segments
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(_run, enumerate(sorted(chunk_dir.glob("chunk_*.mp3")))))
+    return [seg for segs in results for seg in segs]
 
 
 def _transcribe_single_chunk(
@@ -173,32 +175,30 @@ def _transcribe_single_chunk(
 def format_annotated_transcript(
     segments: List[TranscriptSegment],
     hype_moments: List[HypeMoment],
-    max_chars: int = 120_000,
+    start: float = 0.0,
+    end: float = float("inf"),
 ) -> str:
     """
-    Merge transcript segments with inline [CHAT SPIKE] markers for Stage 2 LLM discovery.
+    Merge transcript segments with inline [CHAT SPIKE] / [MOST REPLAYED] markers for Stage 2 LLM
+    discovery. Times are plain seconds, so the model can copy them instead of converting.
     """
-    events: List[tuple[float, str]] = []
+    events: List[tuple[float, str]] = [
+        (seg.start, f"[{seg.start:.0f}s] {seg.text}") for seg in segments if start <= seg.start <= end
+    ]
 
-    for seg in segments:
-        mm = int(seg.start // 60)
-        ss = int(seg.start % 60)
-        events.append((seg.start, f"[{mm:02d}:{ss:02d}] {seg.text}"))
-
-    for m in hype_moments[:40]:
-        mm = int(m.peak_time // 60)
-        ss = int(m.peak_time % 60)
-        emotes = ",".join(m.top_emotes[:3]) if m.top_emotes else "HYPE"
-        events.append(
-            (
-                m.peak_time,
-                f"[{mm:02d}:{ss:02d}] [CHAT SPIKE z={m.velocity_zscore:.1f} vel={m.chat_velocity:.1f}/s emotes={emotes}]",
-            )
-        )
+    in_range = [m for m in hype_moments if start <= m.peak_time <= end]
+    in_range.sort(key=lambda m: m.composite_score, reverse=True)
+    for m in in_range[:40]:
+        if m.message_count == 0:
+            marker = "[MOST REPLAYED]"
+        else:
+            marker = f"[CHAT SPIKE strength={m.velocity_zscore:.0f}"
+            if m.top_emotes:
+                marker += f" emotes={','.join(m.top_emotes[:3])}"
+            marker += "]"
+            if m.sample_messages:
+                marker += " viewers: " + " | ".join(m.sample_messages)
+        events.append((m.peak_time, f"[{m.peak_time:.0f}s] {marker}"))
 
     events.sort(key=lambda x: x[0])
-    lines = [line for _, line in events]
-    joined = "\n".join(lines)
-    if len(joined) > max_chars:
-        return joined[:max_chars] + "\n...[truncated]"
-    return joined
+    return "\n".join(line for _, line in events)

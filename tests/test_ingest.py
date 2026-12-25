@@ -122,3 +122,13 @@ def test_detect_youtube_heatmap_moments():
     assert moments[1].peak_time == pytest.approx(500.0)
     assert moments[1].start_time == pytest.approx(485.0)
     assert moments[1].end_time == pytest.approx(520.0)
+
+
+def test_parse_vtt_drops_rolling_repeats(tmp_path):
+    vtt = tmp_path / "roll.en.vtt"
+    vtt.write_text(
+        "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nfirst line\n\n"
+        "00:00:03.000 --> 00:00:05.000\nfirst line\nsecond line\n",
+        encoding="utf-8",
+    )
+    assert [s.text for s in parse_vtt_subtitles(vtt)] == ["first line", "second line"]
