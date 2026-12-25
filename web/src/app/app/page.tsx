@@ -4,17 +4,14 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Bookmark, ChevronDown, Loader2, Plus, Wand2, X } from "lucide-react";
 import {
-  AIMode,
   ChannelCategory,
   ClipLengthRange,
   ensureSession,
   fetchTopChannels,
-  loadSession,
   previewVod,
   PromptPreset,
   startClipJob,
   TopChannel,
-  UserProfile,
   VodPreviewResponse,
 } from "@/lib/api";
 import { HypeTimeline } from "@/components/HypeTimeline";
@@ -60,7 +57,6 @@ const CLIP_LENGTHS: { id: ClipLengthRange; label: string }[] = [
 
 export default function CreatePage() {
   const router = useRouter();
-  const [user, setUser] = useState<UserProfile | null>(null);
   const [channels, setChannels] = useState<TopChannel[]>([]);
   const [channelsLoading, setChannelsLoading] = useState(true);
   const [activeCategory, setActiveCategory] = useState<ChannelCategory>("all");
@@ -70,7 +66,6 @@ export default function CreatePage() {
   const [preset, setPreset] = useState<PromptPreset>("funniest");
   const [customPrompt, setCustomPrompt] = useState("");
   const [recipes, setRecipes] = useState<ClipRecipe[]>(DEFAULT_RECIPES);
-  const [aiMode, setAiMode] = useState<AIMode>("standard");
   const [maxClips, setMaxClips] = useState(3);
   const [targetDurationRange, setTargetDurationRange] = useState<ClipLengthRange>("30-60");
   const [enableCaptions, setEnableCaptions] = useState(true);
@@ -81,8 +76,6 @@ export default function CreatePage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
-  const isPaid = user?.tier === "creator" || user?.tier === "pro";
-
   useEffect(() => {
     const prefill = new URLSearchParams(window.location.search).get("url");
     if (prefill) setVodUrl(prefill);
@@ -92,7 +85,6 @@ export default function CreatePage() {
     } catch {
       // ignore
     }
-    loadSession().then(setUser).catch(() => {});
     fetchTopChannels()
       .then(setChannels)
       .catch(() => {})
@@ -168,7 +160,7 @@ export default function CreatePage() {
       const job = await startClipJob(vodUrl, {
         preset,
         custom_prompt: customPrompt,
-        ai_mode: aiMode,
+        ai_mode: "standard",
         max_clips: maxClips,
         enable_captions: enableCaptions,
         lookback_minutes: lookbackMinutes,
@@ -186,12 +178,12 @@ export default function CreatePage() {
     setPreviewLoading(true);
     setError("");
     try {
-      setUser(await ensureSession());
+      await ensureSession();
       setPreview(
         await previewVod({
           vod_url: vodUrl.trim(),
           scan_mode: customPrompt.trim() ? "deep_freeform" : "preset_hype",
-          ai_mode: aiMode,
+          ai_mode: "standard",
           max_clips: maxClips,
           lookback_minutes: lookbackMinutes,
         })
@@ -205,7 +197,7 @@ export default function CreatePage() {
 
   return (
     <div className="min-h-screen bg-bg pb-24 lg:pb-0 lg:pl-[228px]">
-      <Navbar user={user} onSignOut={() => setUser(null)} />
+      <Navbar />
 
       <main className="mx-auto max-w-4xl space-y-6 px-4 py-8 sm:px-8 sm:py-12">
         <div>
@@ -371,21 +363,6 @@ export default function CreatePage() {
                     </div>
                   </div>
 
-                  {isPaid && (
-                  <div>
-                    <label className="mb-1.5 block text-[13px] font-medium text-text-secondary">
-                      Quality
-                    </label>
-                    <select
-                      value={aiMode}
-                      onChange={(e) => setAiMode(e.target.value as AIMode)}
-                      className="h-11 w-full rounded-[10px] border border-border-strong bg-surface-sunken px-3 text-xs text-text-primary"
-                    >
-                      <option value="standard">Standard</option>
-                      <option value="pro">Best (+2 credits)</option>
-                    </select>
-                  </div>
-                  )}
 
                   <div>
                     <label className="mb-1.5 block text-[13px] font-medium text-text-secondary">
@@ -398,7 +375,6 @@ export default function CreatePage() {
                     >
                       <option value={1}>1 Clip</option>
                       <option value={3}>3 Clips</option>
-                      {isPaid && <option value={5}>5 Clips</option>}
                     </select>
                   </div>
 

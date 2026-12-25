@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db import get_db
 from api.models_db import ChannelWatch, Job, JobStatus, User
-from api.routers.auth import get_current_user, require_account
+from api.routers.auth import get_current_user
 from api.routers.jobs import _dispatch_worker
 from core.config import get_settings
 from core.ingest import extract_channel_login
@@ -59,7 +59,7 @@ async def list_watchlist(
 @router.post("/v1/watchlist", status_code=201)
 async def add_watch_channel(
     body: WatchCreateRequest,
-    user: User = Depends(require_account),
+    user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     login = extract_channel_login(body.channel) or body.channel.strip().lower().lstrip("@")

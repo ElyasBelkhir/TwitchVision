@@ -126,27 +126,6 @@ export interface ClipContextResponse {
   context_end: number;
 }
 
-export interface WatchItem {
-  id: string;
-  channel_login: string;
-  preset: PromptPreset;
-  ai_mode: AIMode;
-  max_clips_per_stream: number;
-  cooldown_minutes: number;
-  discord_webhook_url?: string | null;
-  enabled: boolean;
-  created_at: string;
-}
-
-export interface LedgerEntry {
-  id: string;
-  entry_type: string;
-  delta: number;
-  balance_after: number;
-  description: string;
-  created_at: string;
-}
-
 export interface UserProfile {
   user_id: string;
   email: string;
@@ -193,15 +172,6 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   return res.json();
 }
 
-export async function loginByEmail(email: string) {
-  const data = await apiFetch<UserProfile & { access_token: string }>("/v1/auth/login", {
-    method: "POST",
-    body: JSON.stringify({ email }),
-  });
-  setStoredToken(data.access_token);
-  return data;
-}
-
 export async function fetchMe() {
   return apiFetch<UserProfile>("/v1/auth/me");
 }
@@ -229,11 +199,6 @@ export async function ensureSession(): Promise<UserProfile> {
   });
   setStoredToken(guest.access_token);
   return guest;
-}
-
-/** True only for people who signed in; guests and visitors are not. */
-export function hasAccount(user: UserProfile | null): user is UserProfile {
-  return user !== null && user.tier !== "guest";
 }
 
 export interface ClipOptions {
@@ -321,19 +286,6 @@ export async function sendClipFeedback(clipId: string, rating: 1 | -1) {
   });
 }
 
-export async function fetchLedger() {
-  return apiFetch<{ credit_balance: number; tier: string; entries: LedgerEntry[] }>(
-    "/v1/billing/ledger"
-  );
-}
-
-export async function startCheckout(product_key: string) {
-  return apiFetch<{ checkout_url: string }>("/v1/billing/checkout", {
-    method: "POST",
-    body: JSON.stringify({ product_key }),
-  });
-}
-
 export async function updateClipHookTitle(clipId: string, hook_caption: string) {
   return apiFetch<{ id: string; hook_caption: string }>(`/v1/clips/${clipId}`, {
     method: "PATCH",
@@ -367,27 +319,6 @@ export async function sendClipToDiscord(clipId: string, webhook_url: string) {
   });
 }
 
-export async function fetchWatchlist() {
-  return apiFetch<WatchItem[]>("/v1/watchlist");
-}
-
-export async function addWatchChannel(payload: {
-  channel: string;
-  preset: PromptPreset;
-  ai_mode: AIMode;
-  max_clips_per_stream: number;
-  discord_webhook_url?: string;
-}) {
-  return apiFetch<{ id: string; channel_login: string; enabled: boolean }>("/v1/watchlist", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
-export async function removeWatchChannel(watchId: string) {
-  return apiFetch<{ deleted: string }>(`/v1/watchlist/${watchId}`, { method: "DELETE" });
-}
-
 export async function fetchTopChannels() {
   return apiFetch<TopChannel[]>("/v1/vods/channels");
 }
@@ -414,44 +345,8 @@ export async function fetchRecentJobs(limit = 6) {
   return apiFetch<RecentJob[]>(`/v1/jobs?limit=${limit}`);
 }
 
-export interface GuestClipItem {
-  id: string;
-  rank: number;
-  start_time: number;
-  end_time: number;
-  duration_seconds: number;
-  overall_score: number;
-  hook_caption: string;
-  reason: string;
-  signals: Record<string, unknown>;
-  locked: boolean;
-  video_url: string | null;
-  thumbnail_url: string | null;
-}
-
-export interface GuestJobResultResponse {
-  id: string;
-  vod_id: string;
-  vod_url: string;
-  vod_title: string;
-  channel: string;
-  duration_seconds: number;
-  status: "queued" | "running" | "completed" | "failed";
-  stage: string;
-  progress_percent: number;
-  error_message?: string | null;
-  is_owner: boolean;
-  hype_moments: HypeMoment[];
-  clips: GuestClipItem[];
-}
-
-export async function fetchGuestJobResult(jobId: string, guestToken?: string | null) {
-  const headers: Record<string, string> = {};
-  if (guestToken) headers["X-Guest-Token"] = guestToken;
-  return apiFetch<GuestJobResultResponse>(`/v1/jobs/guest/${jobId}`, { headers });
-}
-
-export async function claimGuestJob(jobId: string, guestToken?: string | null) {
+export async function claimGuestJob(jobId: string, guestToken: string | null) {
+  await ensureSession();
   const headers: Record<string, string> = {};
   if (guestToken) headers["X-Guest-Token"] = guestToken;
   return apiFetch<{ claimed: boolean; job_id: string }>(`/v1/jobs/guest/${jobId}/claim`, {

@@ -6,8 +6,6 @@ import { CaptionStyle, ClipItem, fetchClipContext, rerenderClip } from "@/lib/ap
 
 interface TrimStudioModalProps {
   clip: ClipItem;
-  /** Guests aren't charged, so they don't see credit costs. */
-  showCredits: boolean;
   onClose: () => void;
   onQueued: () => void;
 }
@@ -18,7 +16,7 @@ function fmtSec(sec: number): string {
   return `${m}:${s}`;
 }
 
-export function TrimStudioModal({ clip, showCredits, onClose, onQueued }: TrimStudioModalProps) {
+export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const [ctxUrl, setCtxUrl] = useState<string | null>(null);
@@ -348,7 +346,7 @@ export function TrimStudioModal({ clip, showCredits, onClose, onQueued }: TrimSt
               disabled={submitting}
               className="w-full rounded-xl bg-cyan-600 py-2.5 text-sm font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
             >
-              {submitting ? "Queueing Re-Render..." : `Re-Render at 1080p${showCredits ? " (1 credit)" : ""}`}
+              {submitting ? "Queueing Re-Render..." : "Re-Render at 1080p"}
             </button>
           </div>
         </div>
