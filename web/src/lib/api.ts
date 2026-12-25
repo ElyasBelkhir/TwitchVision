@@ -64,6 +64,8 @@ export interface ClipItem {
   transcription: string;
   caption_style?: CaptionStyle;
   video_url: string;
+  /** Like video_url, but the browser saves the file instead of playing it. */
+  download_url?: string;
   thumbnail_url?: string | null;
   user_feedback?: number | null;
 }
@@ -170,6 +172,15 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     );
   }
   return res.json();
+}
+
+/** The clip as a file, for the phone's share menu. */
+export async function fetchClipFile(clip: ClipItem): Promise<File> {
+  const res = await fetch(`${API_BASE}/v1/clips/${clip.id}/file`, {
+    headers: { Authorization: `Bearer ${getStoredToken()}` },
+  });
+  if (!res.ok) throw new ApiError("Could not load the clip", res.status);
+  return new File([await res.blob()], `clip_${clip.rank}.mp4`, { type: "video/mp4" });
 }
 
 export async function fetchMe() {

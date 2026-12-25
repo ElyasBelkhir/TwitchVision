@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import {
   ClipItem,
+  fetchClipFile,
   fetchClips,
   fetchRecentJobs,
   LayoutMode,
@@ -74,6 +75,19 @@ export default function ClipsPage() {
   const [showDiscord, setShowDiscord] = useState(false);
   const [discordUrl, setDiscordUrl] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
+
+  const [canShareFiles, setCanShareFiles] = useState(false);
+  const [preparingShare, setPreparingShare] = useState(false);
+  const [shareFile, setShareFile] = useState<{ url: string; file: File } | null>(null);
+
+  // Phones can hand the video file to TikTok, Instagram or YouTube through the share menu
+  useEffect(() => {
+    const probe = new File([], "clip.mp4", { type: "video/mp4" });
+    setCanShareFiles(
+      window.matchMedia("(pointer: coarse)").matches &&
+        !!navigator.canShare?.({ files: [probe] })
+    );
+  }, []);
 
   useEffect(() => {
     try {
@@ -171,6 +185,8 @@ export default function ClipsPage() {
     }
   }, [activeClip?.id, activeClip?.hook_caption, activeClip?.rank]);
 
+  const shareReady = !!activeClip && shareFile?.url === activeClip.video_url;
+
   const filteredApproved = filteredClips.filter((c) => c.user_feedback === 1).length;
   const approvedCount = clips.filter((c) => c.user_feedback === 1).length;
   const skippedCount = clips.filter((c) => c.user_feedback === -1).length;
@@ -263,14 +279,14 @@ export default function ClipsPage() {
 
     // Trigger MP4 download so it's ready to drag into the creator studio
     const a = document.createElement("a");
-    a.href = clip.video_url;
+    a.href = clip.download_url || clip.video_url;
     a.download = `clip_${clip.rank}.mp4`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
 
     const urls = {
-      youtube: "https://studio.youtube.com/channel/UC/videos/upload",
+      youtube: "https://www.youtube.com/upload",
       tiktok: "https://www.tiktok.com/creator-center/upload",
       instagram: "https://www.instagram.com/",
     };
@@ -281,6 +297,38 @@ export default function ClipsPage() {
     };
     window.open(urls[platform], "_blank", "noopener,noreferrer");
     setStatusMsg(`Copied hook title & started MP4 download for ${labels[platform]}.`);
+  }
+
+  async function handlePostFromPhone(clip: ClipItem) {
+    const title = hookTitleDraft.trim() || clip.hook_caption || `Clip #${clip.rank}`;
+    navigator.clipboard?.writeText(title).catch(() => {});
+    setStatusMsg("");
+
+    let file = shareFile?.url === clip.video_url ? shareFile.file : null;
+    if (!file) {
+      setPreparingShare(true);
+      try {
+        file = await fetchClipFile(clip);
+        setShareFile({ url: clip.video_url, file });
+      } catch {
+        setStatusMsg("Couldn't load the clip. Try again, or use Download MP4.");
+        return;
+      } finally {
+        setPreparingShare(false);
+      }
+    }
+
+    try {
+      // File only: some apps drop out of the menu when text comes with it
+      await navigator.share({ files: [file] });
+    } catch (err) {
+      const name = err instanceof DOMException ? err.name : "";
+      // AbortError: they closed the menu. NotAllowedError: the tap expired while the
+      // clip loaded, so the button now asks for a second tap.
+      if (name !== "AbortError" && name !== "NotAllowedError") {
+        setStatusMsg("Couldn't open the share menu. Use Download MP4 instead.");
+      }
+    }
   }
 
   async function handleShareClip(clip: ClipItem) {
@@ -304,7 +352,7 @@ export default function ClipsPage() {
     targets.forEach((clip, idx) => {
       setTimeout(() => {
         const a = document.createElement("a");
-        a.href = clip.video_url;
+        a.href = clip.download_url || clip.video_url;
         a.download = `${clip.streamer || clip.vod_id}_clip_${clip.rank}.mp4`;
         document.body.appendChild(a);
         a.click();
@@ -729,34 +777,63 @@ export default function ClipsPage() {
                     </button>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleSendToPlatform("youtube", activeClip)}
-                      className="inline-flex h-10 items-center justify-center gap-1 rounded-[10px] border border-hype/40 bg-hype-tint text-xs font-medium text-text-primary hover:border-hype"
-                    >
-                      <span>YouTube Shorts</span>
-                      <ExternalLink className="h-3 w-3 opacity-70" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSendToPlatform("tiktok", activeClip)}
-                      className="inline-flex h-10 items-center justify-center gap-1 rounded-[10px] border border-hype/40 bg-hype-tint text-xs font-medium text-text-primary hover:border-hype"
-                    >
-                      <span>TikTok</span>
-                      <ExternalLink className="h-3 w-3 opacity-70" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSendToPlatform("instagram", activeClip)}
-                      className="inline-flex h-10 items-center justify-center gap-1 rounded-[10px] border border-border-strong text-xs font-medium text-text-secondary hover:text-text-primary"
-                    >
-                      <span>Instagram Reels</span>
-                      <ExternalLink className="h-3 w-3 opacity-70" />
-                    </button>
+                    {canShareFiles ? (
+                      <div className="col-span-2">
+                        <button
+                          type="button"
+                          onClick={() => handlePostFromPhone(activeClip)}
+                          disabled={preparingShare}
+                          className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[10px] bg-hype text-sm font-semibold text-bg disabled:opacity-60"
+                        >
+                          {preparingShare ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Share2 className="h-4 w-4" />
+                          )}
+                          <span>
+                            {preparingShare
+                              ? "Getting your clip ready..."
+                              : shareReady
+                                ? "Ready. Tap to pick an app"
+                                : "Post clip"}
+                          </span>
+                        </button>
+                        <p className="mt-1.5 text-xs text-text-muted">
+                          Pick TikTok, Instagram or YouTube. Your title is copied, ready to paste.
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleSendToPlatform("youtube", activeClip)}
+                          className="inline-flex h-10 items-center justify-center gap-1 rounded-[10px] border border-hype/40 bg-hype-tint text-xs font-medium text-text-primary hover:border-hype"
+                        >
+                          <span>YouTube Shorts</span>
+                          <ExternalLink className="h-3 w-3 opacity-70" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSendToPlatform("tiktok", activeClip)}
+                          className="inline-flex h-10 items-center justify-center gap-1 rounded-[10px] border border-hype/40 bg-hype-tint text-xs font-medium text-text-primary hover:border-hype"
+                        >
+                          <span>TikTok</span>
+                          <ExternalLink className="h-3 w-3 opacity-70" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSendToPlatform("instagram", activeClip)}
+                          className="inline-flex h-10 items-center justify-center gap-1 rounded-[10px] border border-border-strong text-xs font-medium text-text-secondary hover:text-text-primary"
+                        >
+                          <span>Instagram Reels</span>
+                          <ExternalLink className="h-3 w-3 opacity-70" />
+                        </button>
+                      </>
+                    )}
                     <a
-                      href={activeClip.video_url}
+                      href={activeClip.download_url || activeClip.video_url}
                       download
-                      className="inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] border border-border-strong text-xs font-medium text-text-primary hover:bg-surface-sunken"
+                      className={`${canShareFiles ? "col-span-2 " : ""}inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] border border-border-strong text-xs font-medium text-text-primary hover:bg-surface-sunken`}
                     >
                       <Download className="h-3.5 w-3.5" />
                       <span>Download MP4</span>
