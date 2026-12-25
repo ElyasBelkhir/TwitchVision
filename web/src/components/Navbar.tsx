@@ -5,27 +5,16 @@ import { usePathname } from "next/navigation";
 import {
   BarChart2,
   Film,
-  LogOut,
   PlusSquare,
-  Radio,
 } from "lucide-react";
-import { hasAccount, UserProfile, setStoredToken } from "@/lib/api";
 
-interface NavbarProps {
-  user: UserProfile | null;
-  onSignOut: () => void;
-}
-
-export function Navbar({ user, onSignOut }: NavbarProps) {
+export function Navbar() {
   const pathname = usePathname();
 
   const navItems = [
     { href: "/app", label: "Create", icon: PlusSquare },
     { href: "/clips", label: "My clips", icon: Film },
-    { href: "/watchlist", label: "Channels", icon: Radio },
   ];
-
-  const creditPct = user ? Math.min(100, Math.max(8, (user.credit_balance / 50) * 100)) : 20;
 
   return (
     <>
@@ -37,27 +26,12 @@ export function Navbar({ user, onSignOut }: NavbarProps) {
           </span>
           <span>TwitchVision</span>
         </Link>
-        {hasAccount(user) ? (
-          <Link
-            href="/billing"
-            className="rounded-full border border-border-strong bg-surface px-3 py-1 font-mono text-xs text-accent-hover"
-          >
-            {user.credit_balance} credits
-          </Link>
-        ) : (
-          <Link
-            href="/signin"
-            className="rounded-[10px] border border-border-strong px-3 py-1.5 text-xs font-semibold text-text"
-          >
-            Sign in
-          </Link>
-        )}
       </header>
 
       {/* Mobile Bottom Tab Bar */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed inset-x-0 bottom-0 z-50 grid grid-cols-3 border-t border-border bg-bg-raised pb-safe lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-50 grid grid-cols-2 border-t border-border bg-bg-raised pb-safe lg:hidden"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -111,46 +85,9 @@ export function Navbar({ user, onSignOut }: NavbarProps) {
           </nav>
         </div>
 
-        {/* Bottom Credits / Account Card */}
-        <div className="rounded-[14px] border border-border bg-surface-sunken p-3.5">
-          {hasAccount(user) ? (
-            <>
-              <div className="flex items-center justify-between text-xs text-text-muted">
-                <span>Credits available</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStoredToken(null);
-                    onSignOut();
-                  }}
-                  title="Sign out"
-                  className="rounded p-1 text-text-muted hover:bg-surface hover:text-text"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-track">
-                <div
-                  className="h-full rounded-full bg-accent"
-                  style={{ width: `${creditPct}%` }}
-                />
-              </div>
-              <div className="mt-2 flex items-center justify-between font-mono text-xs">
-                <span className="text-text">{user.credit_balance} credits</span>
-                <Link href="/billing" className="text-accent hover:underline">
-                  Plans
-                </Link>
-              </div>
-            </>
-          ) : (
-            <div className="space-y-2 text-xs text-text-muted">
-              <p>No account needed. Your clips are saved in this browser.</p>
-              <Link href="/signin" className="inline-block font-medium text-accent hover:underline">
-                Sign in
-              </Link>
-            </div>
-          )}
-        </div>
+        <p className="rounded-[14px] border border-border bg-surface-sunken p-3.5 text-xs text-text-muted">
+          Your clips are saved in this browser.
+        </p>
       </aside>
     </>
   );

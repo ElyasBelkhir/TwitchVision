@@ -18,9 +18,7 @@ import {
 import {
   ClipItem,
   fetchClips,
-  fetchMe,
   fetchRecentJobs,
-  hasAccount,
   LayoutMode,
   loadSession,
   RecentJob,
@@ -28,7 +26,6 @@ import {
   sendClipFeedback,
   sendClipToDiscord,
   updateClipHookTitle,
-  UserProfile,
 } from "@/lib/api";
 import { Navbar } from "@/components/Navbar";
 import { JobActivity } from "@/components/JobActivity";
@@ -54,7 +51,6 @@ function fmtTime(sec: number): string {
 }
 
 export default function ClipsPage() {
-  const [user, setUser] = useState<UserProfile | null>(null);
   const [clips, setClips] = useState<ClipItem[]>([]);
   const [jobs, setJobs] = useState<RecentJob[]>([]);
   const [jobFilter, setJobFilter] = useState<string | null>(null);
@@ -89,7 +85,6 @@ export default function ClipsPage() {
     setJobFilter(new URLSearchParams(window.location.search).get("job_id"));
     loadSession()
       .then(async (u) => {
-        setUser(u);
         if (!u) return;
         const [jobList, clipList] = await Promise.all([fetchRecentJobs(25), fetchClips()]);
         setJobs(jobList);
@@ -112,7 +107,6 @@ export default function ClipsPage() {
         const stillActive = next.filter((j) => j.status === "queued" || j.status === "running");
         if (activeJobs.some((j) => !stillActive.some((n) => n.id === j.id))) {
           setClips(await fetchClips());
-          fetchMe().then(setUser).catch(() => {});
         }
         setJobs(next);
       } catch {
@@ -322,7 +316,7 @@ export default function ClipsPage() {
 
   return (
     <div className="min-h-screen bg-bg pb-24 lg:pb-0 lg:pl-[228px]">
-      <Navbar user={user} onSignOut={() => setUser(null)} />
+      <Navbar />
 
       {/* Top Header matching 3 · Review & export.png */}
       <header className="border-b border-border-subtle bg-bg-sidebar px-6 py-4">
@@ -694,7 +688,7 @@ export default function ClipsPage() {
                       className="inline-flex items-center gap-1 text-xs font-semibold text-hype hover:underline disabled:opacity-50"
                     >
                       {rerenderingLayout && <Loader2 className="h-3 w-3 animate-spin" />}
-                      <span>Apply layout{hasAccount(user) ? " (1 credit)" : ""}</span>
+                      <span>Apply layout</span>
                     </button>
                   </div>
                   <div className="grid grid-cols-3 rounded-[10px] bg-surface-sunken p-1 text-xs">
@@ -806,11 +800,9 @@ export default function ClipsPage() {
       {editingClip && (
         <TrimStudioModal
           clip={editingClip}
-          showCredits={hasAccount(user)}
           onClose={() => setEditingClip(null)}
           onQueued={() => {
             setStatusMsg("Re-render queued on Modal! Refresh in ~20s to view updated clip.");
-            fetchMe().then(setUser).catch(() => {});
           }}
         />
       )}

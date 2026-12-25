@@ -1,7 +1,8 @@
 """Guests can clip without an account; limits are off by default and switch on by setting."""
 import pytest
 
-from api.models_db import Clip, VodCache
+from api.models_db import Clip, Job, User
+from api.routers.auth import create_access_token
 from core.config import get_settings
 from tests.test_api_credits import test_client  # noqa: F401
 
@@ -95,51 +96,69 @@ async def test_total_guest_limit(test_client, monkeypatch):  # noqa: F811
 
 
 @pytest.mark.asyncio
-async def test_sign_in_keeps_guest_work(test_client):  # noqa: F811
-    client, session_factory = test_client
+async def test_repeat_submit_returns_the_same_run(test_client):  # noqa: F811
+    client, _ = test_client
     guest = await _guest(client)
-    job_id = (await _run(client, guest, 1000000000)).json()["id"]
-    guest_id = (await client.get("/v1/auth/me", headers=guest)).json()["user_id"]
+    first = (await _run(client, guest, 1000000000)).json()["id"]
+    assert (await _run(client, guest, 1000000000)).json()["id"] == first
+
+
+@pytest.mark.asyncio
+async def test_browsers_only_see_their_own_clips(test_client):  # noqa: F811
+    client, session_factory = test_client
+    mine, other = await _guest(client), await _guest(client)
+    job_id = (await _run(client, mine, 1000000000)).json()["id"]
+    my_id = (await client.get("/v1/auth/me", headers=mine)).json()["user_id"]
     async with session_factory() as db:
         db.add(
-            Clip(job_id=job_id, user_id=guest_id, vod_id="1000000000", start_time=0,
+            Clip(job_id=job_id, user_id=my_id, vod_id="1000000000", start_time=0,
                  end_time=30, duration_seconds=30, r2_key="c.mp4")
         )
         await db.commit()
-    login = await client.post("/v1/auth/login", json={"email": "a@example.com"}, headers=guest)
-    account = {"Authorization": f"Bearer {login.json()['access_token']}"}
-    assert [j["id"] for j in (await client.get("/v1/jobs", headers=account)).json()] == [job_id]
-    assert len((await client.get("/v1/clips", headers=account)).json()) == 1
-
-    # Signing in from one account to another must not move anything
-    await client.post("/v1/auth/login", json={"email": "b@example.com"}, headers=account)
-    assert len((await client.get("/v1/clips", headers=account)).json()) == 1
+    assert len((await client.get("/v1/clips", headers=mine)).json()) == 1
+    assert (await client.get("/v1/clips", headers=other)).json() == []
+    assert (await client.get(f"/v1/jobs/{job_id}", headers=other)).status_code == 404
 
 
 @pytest.mark.asyncio
-async def test_guests_cannot_buy_or_auto_clip(test_client):  # noqa: F811
+@pytest.mark.parametrize("tier", ["free", "creator", "pro"])
+async def test_old_account_sessions_no_longer_work(test_client, tier):  # noqa: F811
+    client, session_factory = test_client
+    async with session_factory() as db:
+        user = User(email="old@example.com", tier=tier, credit_balance=999999)
+        db.add(user)
+        await db.commit()
+    headers = {"Authorization": f"Bearer {create_access_token(user.id)}"}
+    for path in ("/v1/auth/me", "/v1/jobs", "/v1/clips"):
+        assert (await client.get(path, headers=headers)).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_sign_in_and_account_features_are_gone(test_client):  # noqa: F811
     client, _ = test_client
     guest = await _guest(client)
-    watch = await client.post("/v1/watchlist", headers=guest, json={"channel": "tarik"})
-    buy = await client.post(
-        "/v1/billing/checkout", headers=guest, json={"product_key": "topup_80"}
-    )
-    assert (watch.status_code, buy.status_code) == (403, 403)
+    for path in (
+        "/v1/auth/login",
+        "/v1/auth/twitch/callback",
+        "/v1/watchlist",
+        "/v1/webhooks/twitch-eventsub",
+        "/v1/billing/checkout",
+    ):
+        resp = await client.post(path, headers=guest, json={"email": "a@example.com"})
+        assert resp.status_code == 404, path
+    assert get_settings().ADMIN_EMAILS == ""
 
 
 @pytest.mark.asyncio
-async def test_old_guest_link_works_when_vod_was_scanned(test_client):  # noqa: F811
+async def test_old_result_link_moves_into_this_browser(test_client):  # noqa: F811
     client, session_factory = test_client
-    made = (
-        await client.post(
-            "/v1/jobs/guest", json={"vod_url": "https://www.twitch.tv/videos/1000000000"}
-        )
-    ).json()
     async with session_factory() as db:
-        db.add(VodCache(vod_id="1000000000", hype_summary_json=[{"start_time": 1}]))
+        job = Job(guest_session_id="old", vod_id="1", vod_url="https://www.twitch.tv/videos/1")
+        db.add(job)
         await db.commit()
-    resp = await client.get(
-        f"/v1/jobs/guest/{made['job_id']}", headers={"X-Guest-Token": made["guest_token"]}
-    )
-    assert resp.status_code == 200
-    assert resp.json()["hype_moments"] == [{"start_time": 1}]
+    guest = await _guest(client)
+    url = f"/v1/jobs/guest/{job.id}/claim"
+    assert (await client.post(url, headers=guest)).status_code == 403
+    token = create_access_token("guest:old")
+    assert (await client.post(url, headers={**guest, "X-Guest-Token": token})).status_code == 200
+    assert [j["id"] for j in (await client.get("/v1/jobs", headers=guest)).json()] == [job.id]

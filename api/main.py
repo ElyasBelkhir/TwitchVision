@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from api.db import init_db
-from api.routers import auth, billing, clips, jobs, vods, watchlist
+from api.routers import auth, clips, jobs, vods
 from core.config import get_settings
 
 
@@ -37,8 +37,7 @@ def create_app() -> FastAPI:
     app.include_router(vods.router)
     app.include_router(jobs.router)
     app.include_router(clips.router)
-    app.include_router(billing.router)
-    app.include_router(watchlist.router)
+    # The billing and watchlist routers need accounts, so they stay off while there is no sign-in
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):

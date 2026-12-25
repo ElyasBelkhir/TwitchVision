@@ -21,8 +21,8 @@ const SAMPLE_ROWS = [
 const HOW_IT_WORKS = [
   {
     num: "01",
-    title: "Paste or connect",
-    body: "Drop in a VOD link, or connect your channel and every new stream gets processed automatically.",
+    title: "Paste a link",
+    body: "Drop in a Twitch VOD, a live channel or a YouTube video.",
   },
   {
     num: "02",
@@ -31,8 +31,8 @@ const HOW_IT_WORKS = [
   },
   {
     num: "03",
-    title: "Review and post",
-    body: "Approve clips, tweak the cut, then post or schedule to TikTok, Shorts and Reels in one go.",
+    title: "Review and download",
+    body: "Pick the clips you like, tweak the cut, then download them for TikTok, Shorts and Reels.",
   },
 ];
 
@@ -50,14 +50,6 @@ const FEATURES = [
     body: "Word-by-word captions with keyword highlights. Save fonts, colors and logo as a template.",
   },
   {
-    title: "Autopilot for your channel",
-    body: "Connect Twitch or YouTube and new VODs are clipped the moment they finish. Get an email when clips are ready.",
-  },
-  {
-    title: "Post and schedule everywhere",
-    body: "Send approved clips to TikTok, YouTube Shorts and Instagram Reels, with AI titles and hashtags.",
-  },
-  {
     title: "Made for Just Chatting too",
     body: "Chat and audio signals catch reactions, rants and bits that game-event detectors miss.",
   },
@@ -70,15 +62,15 @@ const FAQS = [
   },
   {
     q: "Can I clip streams that aren't mine?",
-    a: "Only clip and publish content you own or have permission from the creator to repurpose. Autopilot and direct publishing are designed for your own connected channels.",
+    a: "Only clip and publish content you own or have permission from the creator to repurpose.",
   },
   {
     q: "How long does processing take?",
     a: "Scanning chat spikes takes a few seconds. Full transcription, AI ranking, and vertical 1080p rendering typically finish in 1.5 to 3 minutes.",
   },
   {
-    q: "What counts as a credit?",
-    a: "1 credit equals 1 minute of source VOD analyzed, or 1 clip re-render. Unused clips are automatically refunded, and top-up credit packs never expire.",
+    q: "Where are my clips saved?",
+    a: "They're linked to the browser you made them in. Clearing your browser data removes your access, so download the ones you want to keep.",
   },
 ];
 
@@ -131,9 +123,6 @@ export default function LandingPage() {
             <a href="#features" className="transition hover:text-text">
               Features
             </a>
-            <a href="#pricing" className="transition hover:text-text">
-              Pricing
-            </a>
             <a href="#faq" className="transition hover:text-text">
               FAQ
             </a>
@@ -141,16 +130,16 @@ export default function LandingPage() {
 
           <div className="flex items-center gap-2.5">
             <Link
-              href="/signin"
-              className="inline-flex h-10 items-center rounded-[10px] border border-border-strong px-4 text-sm font-medium text-text transition hover:bg-surface"
+              href="/clips"
+              className="inline-flex h-10 whitespace-nowrap items-center rounded-[10px] border border-border-strong px-4 text-sm font-medium text-text transition hover:bg-surface"
             >
-              Sign in
+              My clips
             </Link>
             <Link
               href="/app"
-              className="inline-flex h-10 items-center rounded-[10px] bg-accent px-4 text-sm font-semibold text-bg transition hover:bg-accent-hover"
+              className="hidden h-10 whitespace-nowrap items-center sm:inline-flex rounded-[10px] bg-accent px-4 text-sm font-semibold text-bg transition hover:bg-accent-hover"
             >
-              Start free
+              Make clips
             </Link>
           </div>
         </div>
@@ -206,7 +195,7 @@ export default function LandingPage() {
                 See an example result →
               </Link>
               <span className="text-text-muted">
-                No sign-up needed · Free to download
+                Free, no sign-up. Your clips are saved in this browser.
               </span>
             </div>
           </div>
@@ -255,7 +244,7 @@ export default function LandingPage() {
       <section id="how-it-works" className="bg-bg-raised py-16 sm:py-20">
         <div className="mx-auto max-w-[1200px] px-5 sm:px-8">
           <h2 className="font-display text-[clamp(26px,3vw,36px)] font-bold tracking-tight text-text">
-            From 4-hour stream to posted Short
+            From 4-hour stream to finished Short
           </h2>
           <div className="mt-10 grid gap-8 md:grid-cols-3">
             {HOW_IT_WORKS.map((step) => (
@@ -275,7 +264,7 @@ export default function LandingPage() {
           <h2 className="font-display text-[clamp(26px,3vw,36px)] font-bold tracking-tight text-text">
             Built for how streams actually go viral
           </h2>
-          <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="mt-10 grid gap-4 sm:grid-cols-2">
             {FEATURES.map((feat) => (
               <div
                 key={feat.title}
@@ -285,93 +274,6 @@ export default function LandingPage() {
                 <p className="mt-2 text-sm leading-relaxed text-text-muted">{feat.body}</p>
               </div>
             ))}
-          </div>
-        </div>
-      </section>
-
-      {/* Pricing */}
-      <section id="pricing" className="bg-bg-raised py-16 sm:py-20">
-        <div className="mx-auto max-w-[1200px] px-5 sm:px-8">
-          <h2 className="font-display text-[clamp(26px,3vw,36px)] font-bold tracking-tight text-text">
-            Pricing
-          </h2>
-          <p className="mt-2 text-sm text-text-muted">
-            1 credit = 1 minute of VOD analyzed. Top-up packs never expire.
-          </p>
-
-          <div className="mt-10 grid gap-5 lg:grid-cols-3">
-            {/* Free Tier */}
-            <div className="flex flex-col justify-between rounded-[18px] border border-border bg-surface p-6">
-              <div>
-                <div className="text-sm font-medium text-text-secondary">Free</div>
-                <div className="mt-2 font-display text-3xl font-bold text-text">$0</div>
-                <ul className="mt-5 space-y-2.5 text-sm text-text-muted">
-                  <li>• [N] credits / month</li>
-                  <li>• 720p exports with watermark</li>
-                  <li>• Manual paste only</li>
-                  <li>• Default caption style</li>
-                </ul>
-              </div>
-              <Link
-                href="/app"
-                className="mt-7 inline-flex h-11 items-center justify-center rounded-[12px] border border-border-strong text-sm font-semibold text-text transition hover:bg-surface-selected"
-              >
-                Start free
-              </Link>
-            </div>
-
-            {/* Creator Tier */}
-            <div className="flex flex-col justify-between rounded-[18px] border border-accent bg-surface p-6">
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-text-secondary">Creator</span>
-                  <span className="rounded-full bg-accent px-2.5 py-0.5 text-[11px] font-semibold text-bg">
-                    Most popular
-                  </span>
-                </div>
-                <div className="mt-2 flex items-baseline gap-1">
-                  <span className="font-display text-3xl font-bold text-text">[PRICE]</span>
-                  <span className="text-sm text-text-muted">/ mo</span>
-                </div>
-                <ul className="mt-5 space-y-2.5 text-sm text-text-secondary">
-                  <li>• [N] credits / month</li>
-                  <li>• 1080p, no watermark</li>
-                  <li>• Autopilot for 1 connected channel</li>
-                  <li>• Caption templates + brand kit</li>
-                  <li>• Post &amp; schedule to TikTok, Shorts, Reels</li>
-                </ul>
-              </div>
-              <Link
-                href="/billing"
-                className="mt-7 inline-flex h-11 items-center justify-center rounded-[12px] bg-accent text-sm font-semibold text-bg transition hover:bg-accent-hover"
-              >
-                Choose Creator
-              </Link>
-            </div>
-
-            {/* Clipper / Agency Tier */}
-            <div className="flex flex-col justify-between rounded-[18px] border border-border bg-surface p-6">
-              <div>
-                <div className="text-sm font-medium text-text-secondary">Clipper / Agency</div>
-                <div className="mt-2 flex items-baseline gap-1">
-                  <span className="font-display text-3xl font-bold text-text">[PRICE]</span>
-                  <span className="text-sm text-text-muted">/ mo</span>
-                </div>
-                <ul className="mt-5 space-y-2.5 text-sm text-text-muted">
-                  <li>• [N] credits / month</li>
-                  <li>• Up to [N] channels on autopilot</li>
-                  <li>• Per-client brand templates</li>
-                  <li>• Bulk export + team seats</li>
-                  <li>• Priority processing</li>
-                </ul>
-              </div>
-              <Link
-                href="/billing"
-                className="mt-7 inline-flex h-11 items-center justify-center rounded-[12px] border border-border-strong text-sm font-semibold text-text transition hover:bg-surface-selected"
-              >
-                Choose Agency
-              </Link>
-            </div>
           </div>
         </div>
       </section>

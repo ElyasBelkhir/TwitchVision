@@ -57,8 +57,8 @@ timeline carry the visuals, not decoration.
 
 ## Layout
 - Signed-in app: left sidebar (desktop) → **bottom tab bar on mobile** with the
-  same 3 destinations: Create, My clips, Channels. Plans open from the credits link.
-- Guests see the same app. Only Channels and buying a plan ask for sign-in.
+  same 2 destinations: Create and My clips.
+- There is no sign-in, for now. Never add a page or button that asks for one.
 - Marketing pages: top nav, centered 1200px container, sections alternate bg / bg-raised.
 
 ## Never

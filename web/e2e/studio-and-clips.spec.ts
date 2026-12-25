@@ -228,6 +228,16 @@ test("Landing: a first-time visitor gets from a link to clips without signing in
   await expect(page.getByText("INSTANT KARMA FAIL").first()).toBeVisible();
 });
 
+test("Old result links open in My clips", async ({ page }) => {
+  await setupApiMocks(page, { startSignedOut: true });
+  await page.route("**/v1/jobs/guest/job_123/claim", (r) =>
+    r.fulfill({ json: { claimed: true, job_id: "job_123" } })
+  );
+  await page.goto("/r/job_123");
+  await expect(page).toHaveURL(/\/clips\?job_id=job_123/);
+  await expect(page.getByText("INSANE 1v5 CLUTCH").first()).toBeVisible();
+});
+
 test("Landing: sample result opens without a sign-in form", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("link", { name: /See an example result/i }).click();
@@ -238,8 +248,9 @@ test("Landing: sample result opens without a sign-in form", async ({ page }) => 
 
 test("Create and My clips open signed out, with no sign-in form", async ({ page }) => {
   await setupApiMocks(page, { startSignedOut: true });
-  for (const path of ["/app", "/clips", "/timeline"]) {
+  for (const path of ["/app", "/watchlist", "/signin", "/billing", "/clips", "/timeline"]) {
     await page.goto(path);
+    await expect(page.getByText(/sign in/i)).toHaveCount(0);
     await expect(
       page.getByRole("navigation").getByRole("link", { name: "My clips" }).last()
     ).toBeVisible();
