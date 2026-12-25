@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { BarChart2, ChevronRight, Loader2 } from "lucide-react";
-import { createGuestJob, getStoredToken } from "@/lib/api";
+import { startClipJob } from "@/lib/api";
 
 const SAMPLE_BARS = [
   16, 18, 14, 22, 17, 15, 20, 48, 72, 96, 84, 52, 24, 18, 16, 14, 20, 26,
@@ -97,27 +97,14 @@ export default function LandingPage() {
       return;
     }
 
-    // Signed-in users go straight to Studio with URL prefilled
-    if (getStoredToken()) {
-      router.push(`/app?url=${encodeURIComponent(trimmed)}`);
-      return;
-    }
-
-    // Signed-out guests run a free preview analysis and land on /r/[jobId]
     setSubmitting(true);
     setError("");
     try {
-      const cookieId =
-        typeof window !== "undefined" ? localStorage.getItem("tv_guest_cookie_id") : null;
-      const res = await createGuestJob(trimmed, cookieId);
-      if (typeof window !== "undefined") {
-        localStorage.setItem(`tv_guest_token:${res.job_id}`, res.guest_token);
-        localStorage.setItem("tv_guest_cookie_id", res.guest_cookie_id);
-      }
-      router.push(`/r/${res.job_id}`);
+      const job = await startClipJob(trimmed);
+      router.push(`/clips?job_id=${job.id}`);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Could not start guest preview. Sign in to continue."
+        err instanceof Error ? err.message : "Something went wrong. Please try again."
       );
       setSubmitting(false);
     }
@@ -154,7 +141,7 @@ export default function LandingPage() {
 
           <div className="flex items-center gap-2.5">
             <Link
-              href="/app"
+              href="/signin"
               className="inline-flex h-10 items-center rounded-[10px] border border-border-strong px-4 text-sm font-medium text-text transition hover:bg-surface"
             >
               Sign in
@@ -193,7 +180,7 @@ export default function LandingPage() {
                 placeholder="Paste a Twitch VOD or YouTube link"
                 value={vodUrl}
                 onChange={(e) => setVodUrl(e.target.value)}
-                className="h-11 flex-1 bg-transparent px-3.5 font-mono text-sm text-text placeholder-text-muted focus:outline-none"
+                className="h-11 w-full shrink-0 bg-transparent px-3.5 font-mono text-sm text-text placeholder-text-muted focus:outline-none sm:w-auto sm:min-w-0 sm:flex-1"
               />
               <button
                 type="submit"
@@ -207,10 +194,7 @@ export default function LandingPage() {
 
             {error && (
               <div className="mt-3 rounded-[10px] border border-red-500/40 bg-red-500/10 px-3.5 py-2 text-xs text-red-300">
-                {error}{" "}
-                <Link href="/app" className="font-semibold text-accent underline">
-                  Sign in here
-                </Link>
+                {error}
               </div>
             )}
 
@@ -219,10 +203,10 @@ export default function LandingPage() {
                 href="/sample"
                 className="font-medium text-accent transition hover:text-accent-hover"
               >
-                Try a sample VOD →
+                See an example result →
               </Link>
               <span className="text-text-muted">
-                No sign-up to preview · 10 free credits to export
+                No sign-up needed · Free to download
               </span>
             </div>
           </div>

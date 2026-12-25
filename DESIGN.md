@@ -56,8 +56,9 @@ timeline carry the visuals, not decoration.
 - **Locked clip**: same card with a rgba(11,13,16,0.78) overlay, lock icon, "Sign in to see all N".
 
 ## Layout
-- Signed-in app: left sidebar (desktop) → **bottom tab bar on mobile** with all
-  5 destinations (today Credits & plans falls off the top bar on phones).
+- Signed-in app: left sidebar (desktop) → **bottom tab bar on mobile** with the
+  same 3 destinations: Create, My clips, Channels. Plans open from the credits link.
+- Guests see the same app. Only Channels and buying a plan ask for sign-in.
 - Marketing pages: top nav, centered 1200px container, sections alternate bg / bg-raised.
 
 ## Never

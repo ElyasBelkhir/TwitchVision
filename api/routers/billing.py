@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db import get_db
 from api.models_db import CreditLedger, User
-from api.routers.auth import get_current_user
+from api.routers.auth import get_current_user, require_account
 from api.services.billing import (
     create_checkout_session,
     create_portal_session,
@@ -26,7 +26,7 @@ class CheckoutRequest(BaseModel):
 
 
 @router.post("/v1/billing/checkout")
-async def start_checkout(body: CheckoutRequest, user: User = Depends(get_current_user)):
+async def start_checkout(body: CheckoutRequest, user: User = Depends(require_account)):
     try:
         url = create_checkout_session(user, body.product_key)
     except ValueError as e:

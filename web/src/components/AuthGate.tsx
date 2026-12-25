@@ -1,14 +1,19 @@
 "use client";
 
 import { useState } from "react";
-import { Sparkles } from "lucide-react";
 import { loginByEmail, UserProfile } from "@/lib/api";
 
 interface AuthGateProps {
   onSuccess: (user: UserProfile) => void;
+  title?: string;
+  description?: string;
 }
 
-export function AuthGate({ onSuccess }: AuthGateProps) {
+export function AuthGate({
+  onSuccess,
+  title = "Sign in",
+  description = "Keep your clips on every device. Clips you already made here come with you.",
+}: AuthGateProps) {
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -30,14 +35,8 @@ export function AuthGate({ onSuccess }: AuthGateProps) {
 
   return (
     <div className="mx-auto mt-10 max-w-md rounded-[18px] border border-border bg-surface p-6">
-      <div className="mb-3 flex items-center gap-2 font-mono text-xs uppercase tracking-[0.08em] text-accent">
-        <Sparkles className="h-4 w-4" />
-        <span>Get Started Free</span>
-      </div>
-      <h2 className="font-display text-xl font-bold text-text">Sign in to TwitchVision</h2>
-      <p className="mt-1.5 text-sm text-text-muted">
-        Start with <span className="font-semibold text-accent-hover">10 free credits</span>. Paste any YouTube video, Twitch VOD, or live stream and find viral clips in minutes.
-      </p>
+      <h2 className="font-display text-xl font-bold text-text">{title}</h2>
+      <p className="mt-1.5 text-sm text-text-muted">{description}</p>
 
       <form onSubmit={handleSubmit} className="mt-5 space-y-3">
         <input

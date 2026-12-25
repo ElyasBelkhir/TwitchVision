@@ -88,7 +88,10 @@ class Settings(BaseSettings):
     AUDIO_BITRATE: str = "128k"
 
     # Guardrails
-    FREE_DAILY_JOB_CAP: int = 500
+    # Guest runs per rolling 24h. 0 = unlimited.
+    GUEST_DAILY_RUN_LIMIT: int = 0  # per visitor (matched by IP)
+    GUEST_TOTAL_DAILY_RUN_LIMIT: int = 0  # all guests together
+    GUEST_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 90
     CACHE_TTL_HOURS: int = 72
     ADMIN_EMAILS: str = "belkhirelyas@gmail.com"
 

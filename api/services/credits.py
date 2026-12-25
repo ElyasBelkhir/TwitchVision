@@ -15,12 +15,14 @@ from core.config import is_admin_email
 from core.models import AIMode, ScanMode
 
 TIER_MAX_VOD_HOURS = {
+    SubscriptionTier.GUEST.value: 4.0,
     SubscriptionTier.FREE.value: 2.0,
     SubscriptionTier.CREATOR.value: 6.0,
     SubscriptionTier.PRO.value: 12.0,
 }
 
 TIER_MAX_CLIPS = {
+    SubscriptionTier.GUEST.value: 3,
     SubscriptionTier.FREE.value: 3,
     SubscriptionTier.CREATOR.value: 5,
     SubscriptionTier.PRO.value: 10,
@@ -73,7 +75,10 @@ def validate_tier_limits(tier: str, duration_seconds: float, max_clips: int, ai_
             f"Max {max_allowed_clips} clips per job on '{tier}' tier."
         )
 
-    if ai_mode == AIMode.PRO and tier == SubscriptionTier.FREE.value:
+    if ai_mode == AIMode.PRO and tier in (
+        SubscriptionTier.GUEST.value,
+        SubscriptionTier.FREE.value,
+    ):
         raise TierLimitExceededError("Pro AI Judge requires Creator or Pro tier.")
 
 
@@ -131,12 +136,12 @@ async def reserve_credits(
     job_id: str,
     description: str = "Job credit reservation",
 ) -> int:
-    """Atomically deduct `amount` credits before queuing a job (free for admin emails)."""
+    """Atomically deduct `amount` credits before queuing a job (free for guests and admin emails)."""
     if amount <= 0:
         raise ValueError("Reservation amount must be positive")
 
     user = await _get_locked_user(session, user_id)
-    if is_admin_email(user.email):
+    if user.tier == SubscriptionTier.GUEST.value or is_admin_email(user.email):
         return user.credit_balance
 
     if user.credit_balance < amount:

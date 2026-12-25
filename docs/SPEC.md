@@ -9,6 +9,13 @@ on top. Where it says "existing", reuse what's there; don't rewrite it.
 
 ## 1. Core change: preview before sign-in
 
+> **Updated Dec 25, 2026 (replaces the guest rules below, and the 5-page app in §2):**
+> guests can make, edit and download clips with no account and no run limit. Per run:
+> 3 clips, 4-hour videos, watermark. `GUEST_DAILY_RUN_LIMIT` and
+> `GUEST_TOTAL_DAILY_RUN_LIMIT` switch limits on (0 = unlimited). The app has three
+> pages: Create (`/app`), My clips (`/clips`) and Channels (`/watchlist`). Signing in
+> moves the guest's clips to the account.
+
 Today every route shows only a sign-in card. New rule:
 
 - Anyone can paste a URL and run an analysis **as a guest**.

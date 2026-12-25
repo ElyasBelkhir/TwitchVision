@@ -3,15 +3,13 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  Activity,
   BarChart2,
-  Coins,
   Film,
   LogOut,
   PlusSquare,
   Radio,
 } from "lucide-react";
-import { UserProfile, setStoredToken } from "@/lib/api";
+import { hasAccount, UserProfile, setStoredToken } from "@/lib/api";
 
 interface NavbarProps {
   user: UserProfile | null;
@@ -22,11 +20,9 @@ export function Navbar({ user, onSignOut }: NavbarProps) {
   const pathname = usePathname();
 
   const navItems = [
-    { href: "/app", label: "New clip job", shortLabel: "New job", icon: PlusSquare },
-    { href: "/timeline", label: "Jobs & activity", shortLabel: "Jobs", icon: Activity },
-    { href: "/clips", label: "Clips & exports", shortLabel: "Clips", icon: Film },
-    { href: "/watchlist", label: "Connected channels", shortLabel: "Channels", icon: Radio },
-    { href: "/billing", label: "Credits & plans", shortLabel: "Credits", icon: Coins },
+    { href: "/app", label: "Create", icon: PlusSquare },
+    { href: "/clips", label: "My clips", icon: Film },
+    { href: "/watchlist", label: "Channels", icon: Radio },
   ];
 
   const creditPct = user ? Math.min(100, Math.max(8, (user.credit_balance / 50) * 100)) : 20;
@@ -41,7 +37,7 @@ export function Navbar({ user, onSignOut }: NavbarProps) {
           </span>
           <span>TwitchVision</span>
         </Link>
-        {user ? (
+        {hasAccount(user) ? (
           <Link
             href="/billing"
             className="rounded-full border border-border-strong bg-surface px-3 py-1 font-mono text-xs text-accent-hover"
@@ -50,18 +46,18 @@ export function Navbar({ user, onSignOut }: NavbarProps) {
           </Link>
         ) : (
           <Link
-            href="/app"
-            className="rounded-[10px] bg-accent px-3 py-1.5 text-xs font-semibold text-bg"
+            href="/signin"
+            className="rounded-[10px] border border-border-strong px-3 py-1.5 text-xs font-semibold text-text"
           >
             Sign in
           </Link>
         )}
       </header>
 
-      {/* Mobile Bottom Tab Bar with all 5 destinations */}
+      {/* Mobile Bottom Tab Bar */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed inset-x-0 bottom-0 z-50 grid grid-cols-5 border-t border-border bg-bg-raised pb-safe lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-50 grid grid-cols-3 border-t border-border bg-bg-raised pb-safe lg:hidden"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -75,7 +71,7 @@ export function Navbar({ user, onSignOut }: NavbarProps) {
               }`}
             >
               <Icon className="h-4 w-4 shrink-0" />
-              <span className="truncate">{item.shortLabel}</span>
+              <span className="truncate">{item.label}</span>
             </Link>
           );
         })}
@@ -117,7 +113,7 @@ export function Navbar({ user, onSignOut }: NavbarProps) {
 
         {/* Bottom Credits / Account Card */}
         <div className="rounded-[14px] border border-border bg-surface-sunken p-3.5">
-          {user ? (
+          {hasAccount(user) ? (
             <>
               <div className="flex items-center justify-between text-xs text-text-muted">
                 <span>Credits available</span>
@@ -142,14 +138,16 @@ export function Navbar({ user, onSignOut }: NavbarProps) {
               <div className="mt-2 flex items-center justify-between font-mono text-xs">
                 <span className="text-text">{user.credit_balance} credits</span>
                 <Link href="/billing" className="text-accent hover:underline">
-                  Top up
+                  Plans
                 </Link>
               </div>
             </>
           ) : (
-            <div className="space-y-1 text-xs text-text-muted">
-              <div className="font-medium text-text-secondary">Starter plan</div>
-              <div className="font-mono">10 free credits on sign-in</div>
+            <div className="space-y-2 text-xs text-text-muted">
+              <p>No account needed. Your clips are saved in this browser.</p>
+              <Link href="/signin" className="inline-block font-medium text-accent hover:underline">
+                Sign in
+              </Link>
             </div>
           )}
         </div>
