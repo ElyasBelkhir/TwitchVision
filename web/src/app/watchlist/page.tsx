@@ -5,9 +5,9 @@ import { Plus, Radio, Trash2 } from "lucide-react";
 import {
   addWatchChannel,
   AIMode,
-  fetchMe,
   fetchWatchlist,
-  getStoredToken,
+  hasAccount,
+  loadSession,
   PromptPreset,
   removeWatchChannel,
   UserProfile,
@@ -29,17 +29,14 @@ export default function WatchlistPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    const token = getStoredToken();
-    if (!token) {
-      setLoading(false);
-      return;
-    }
-    Promise.all([fetchMe(), fetchWatchlist()])
-      .then(([u, w]) => {
+    loadSession()
+      .then(async (u) => {
         setUser(u);
-        setItems(w);
+        if (hasAccount(u)) setItems(await fetchWatchlist());
       })
-      .catch(() => setUser(null))
+      .catch((err) =>
+        setError(err instanceof Error ? err.message : "Could not load your channels")
+      )
       .finally(() => setLoading(false));
   }, []);
 
@@ -70,22 +67,24 @@ export default function WatchlistPage() {
   }
 
   return (
-    <div className="min-h-screen bg-bg lg:pl-[228px]">
+    <div className="min-h-screen bg-bg pb-24 lg:pb-0 lg:pl-[228px]">
       <Navbar user={user} onSignOut={() => setUser(null)} />
 
       <main className="mx-auto max-w-4xl px-4 py-8 space-y-6">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-bold text-white">
             <Radio className="h-5 w-5 text-red-400" />
-            <span>Live Auto-Clip Watchlist</span>
+            <span>Channels</span>
           </h1>
           <p className="mt-1 text-sm text-zinc-400">
-            Automatically clip your favorite Twitch channels when they go live, with per-stream caps and Discord alerts.
+            Add a Twitch channel and we make clips each time it goes live. Clips show up in My clips, and in Discord if you add a webhook.
           </p>
         </div>
 
-        {loading ? null : !user ? (
+        {loading ? null : !hasAccount(user) ? (
           <AuthGate
+            title="Sign in to add a channel"
+            description="Automatic clips run while you're away, so they need an account. Making clips from a link doesn't."
             onSuccess={(u) => {
               setUser(u);
               fetchWatchlist().then(setItems).catch(() => {});
@@ -152,7 +151,7 @@ export default function WatchlistPage() {
                 className="flex items-center gap-2 rounded-xl bg-cyan-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-cyan-500"
               >
                 <Plus className="h-4 w-4" />
-                <span>Add to Watchlist</span>
+                <span>Add channel</span>
               </button>
             </form>
 

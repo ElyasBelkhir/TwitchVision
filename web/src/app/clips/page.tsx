@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
-  ArrowLeft,
   Check,
   ChevronDown,
   ChevronUp,
@@ -20,8 +19,11 @@ import {
   ClipItem,
   fetchClips,
   fetchMe,
-  getStoredToken,
+  fetchRecentJobs,
+  hasAccount,
   LayoutMode,
+  loadSession,
+  RecentJob,
   rerenderClip,
   sendClipFeedback,
   sendClipToDiscord,
@@ -29,7 +31,7 @@ import {
   UserProfile,
 } from "@/lib/api";
 import { Navbar } from "@/components/Navbar";
-import { AuthGate } from "@/components/AuthGate";
+import { JobActivity } from "@/components/JobActivity";
 import { TrimStudioModal } from "@/components/TrimStudioModal";
 
 type SortOption = "score" | "newest" | "duration";
@@ -54,7 +56,10 @@ function fmtTime(sec: number): string {
 export default function ClipsPage() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [clips, setClips] = useState<ClipItem[]>([]);
+  const [jobs, setJobs] = useState<RecentJob[]>([]);
+  const [jobFilter, setJobFilter] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
 
   const [vodFilter, setVodFilter] = useState<string>("all");
   const [streamerFilter, setStreamerFilter] = useState<string>("all");
@@ -81,19 +86,46 @@ export default function ClipsPage() {
     } catch {
       // ignore
     }
-    const token = getStoredToken();
-    if (!token) {
-      setLoading(false);
-      return;
-    }
-    Promise.all([fetchMe(), fetchClips()])
-      .then(([u, list]) => {
+    setJobFilter(new URLSearchParams(window.location.search).get("job_id"));
+    loadSession()
+      .then(async (u) => {
         setUser(u);
-        setClips(list);
+        if (!u) return;
+        const [jobList, clipList] = await Promise.all([fetchRecentJobs(25), fetchClips()]);
+        setJobs(jobList);
+        setClips(clipList);
       })
-      .catch(() => setUser(null))
+      .catch((err) =>
+        setLoadError(err instanceof Error ? err.message : "Could not load your clips")
+      )
       .finally(() => setLoading(false));
   }, []);
+
+  const activeJobs = jobs.filter((j) => j.status === "queued" || j.status === "running");
+
+  // While something is running, poll; when a run ends, pull in its clips
+  useEffect(() => {
+    if (activeJobs.length === 0) return;
+    const timer = window.setTimeout(async () => {
+      try {
+        const next = await fetchRecentJobs(25);
+        const stillActive = next.filter((j) => j.status === "queued" || j.status === "running");
+        if (activeJobs.some((j) => !stillActive.some((n) => n.id === j.id))) {
+          setClips(await fetchClips());
+          fetchMe().then(setUser).catch(() => {});
+        }
+        setJobs(next);
+      } catch {
+        setJobs((prev) => [...prev]); // temporary network error: try again
+      }
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [jobs]);
+
+  function showAllClips() {
+    setJobFilter(null);
+    window.history.replaceState(null, "", "/clips");
+  }
 
   const vodOptions = useMemo(() => {
     const unique = new Set<string>();
@@ -121,6 +153,7 @@ export default function ClipsPage() {
 
   const filteredClips = useMemo(() => {
     const base = clips.filter((c) => {
+      if (jobFilter && c.job_id !== jobFilter) return false;
       if (vodFilter !== "all" && c.vod_id !== vodFilter) return false;
       if (streamerFilter !== "all" && (c.streamer || "") !== streamerFilter) return false;
       if (presetFilter !== "all" && (c.preset || "") !== presetFilter) return false;
@@ -131,7 +164,7 @@ export default function ClipsPage() {
       if (sortBy === "score") return b.overall_score - a.overall_score;
       return b.duration_seconds - a.duration_seconds;
     });
-  }, [clips, vodFilter, streamerFilter, presetFilter, sortBy]);
+  }, [clips, jobFilter, vodFilter, streamerFilter, presetFilter, sortBy]);
 
   const activeClip = useMemo(() => {
     if (filteredClips.length === 0) return null;
@@ -144,6 +177,7 @@ export default function ClipsPage() {
     }
   }, [activeClip?.id, activeClip?.hook_caption, activeClip?.rank]);
 
+  const filteredApproved = filteredClips.filter((c) => c.user_feedback === 1).length;
   const approvedCount = clips.filter((c) => c.user_feedback === 1).length;
   const skippedCount = clips.filter((c) => c.user_feedback === -1).length;
   const pendingCount = Math.max(0, clips.length - approvedCount - skippedCount);
@@ -287,34 +321,29 @@ export default function ClipsPage() {
   }
 
   return (
-    <div className="min-h-screen bg-bg lg:pl-[228px]">
+    <div className="min-h-screen bg-bg pb-24 lg:pb-0 lg:pl-[228px]">
       <Navbar user={user} onSignOut={() => setUser(null)} />
 
       {/* Top Header matching 3 · Review & export.png */}
       <header className="border-b border-border-subtle bg-bg-sidebar px-6 py-4">
         <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-4">
-            <Link
-              href="/app"
-              className="flex h-10 w-10 items-center justify-center rounded-[10px] border border-border-strong text-text-secondary hover:text-text-primary"
-              title="Back to Studio"
-            >
-              <ArrowLeft className="h-4 w-4" />
-            </Link>
             <div>
               <h1 className="font-display text-lg font-bold text-text-primary">
-                Review clips
+                My clips
               </h1>
-              <p className="font-mono text-xs text-text-muted">
-                {approvedCount} approved · {skippedCount} skipped · {pendingCount} to review
-              </p>
+              {clips.length > 0 && (
+                <p className="font-mono text-xs text-text-muted">
+                  {approvedCount} approved · {skippedCount} skipped · {pendingCount} to review
+                </p>
+              )}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {clips.length > 0 && (
+            {clips.length > 0 && !jobFilter && (
               <>
-                {streamerOptions.length > 0 && (
+                {streamerOptions.length > 1 && (
                   <select
                     value={streamerFilter}
                     onChange={(e) => setStreamerFilter(e.target.value)}
@@ -328,7 +357,7 @@ export default function ClipsPage() {
                     ))}
                   </select>
                 )}
-                {presetOptions.length > 0 && (
+                {presetOptions.length > 1 && (
                   <select
                     value={presetFilter}
                     onChange={(e) => setPresetFilter(e.target.value)}
@@ -366,14 +395,27 @@ export default function ClipsPage() {
               </>
             )}
 
-            <button
-              type="button"
-              onClick={handleExportApproved}
-              className="inline-flex h-10 items-center gap-2 rounded-[10px] bg-hype px-4 text-xs font-semibold text-bg transition hover:opacity-90"
-            >
-              <Share2 className="h-3.5 w-3.5" />
-              <span>Export {approvedCount > 0 ? `${approvedCount} approved` : "clip"}</span>
-            </button>
+            {jobFilter && clips.some((c) => c.job_id !== jobFilter) && (
+              <button
+                type="button"
+                onClick={showAllClips}
+                className="inline-flex h-10 items-center rounded-[10px] border border-border-strong px-3.5 text-xs font-medium text-text-primary transition hover:bg-surface"
+              >
+                Show all clips
+              </button>
+            )}
+            {filteredClips.length > 0 && (
+              <button
+                type="button"
+                onClick={handleExportApproved}
+                className="inline-flex h-10 items-center gap-2 rounded-[10px] bg-hype px-4 text-xs font-semibold text-bg transition hover:opacity-90"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>
+                  Download {filteredApproved > 0 ? `${filteredApproved} approved` : "clip"}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -385,21 +427,46 @@ export default function ClipsPage() {
           </div>
         )}
 
+        {!loading && !loadError && (
+          <JobActivity
+            jobs={jobs}
+            focusJobId={jobFilter}
+            onChanged={() => fetchRecentJobs(25).then(setJobs).catch(() => {})}
+          />
+        )}
+
         {loading ? (
           <p className="mt-8 text-sm text-text-muted">Loading clips...</p>
-        ) : !user ? (
-          <AuthGate
-            onSuccess={(u) => {
-              setUser(u);
-              fetchClips().then(setClips).catch(() => {});
-            }}
-          />
-        ) : clips.length === 0 ? (
-          <div className="mt-8 rounded-[18px] border border-border-subtle bg-surface p-10 text-center text-sm text-text-muted">
-            No clips generated yet. Head to the Studio to clip your first video or stream!
+        ) : loadError ? (
+          <div className="mt-8 rounded-[12px] border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-300">
+            {loadError}
           </div>
+        ) : filteredClips.length === 0 ? (
+          activeJobs.length > 0 ? null : (
+            <div className="mt-8 rounded-[18px] border border-border-subtle bg-surface p-10 text-center">
+              <p className="text-sm text-text-secondary">
+                {clips.length > 0 ? "No clips here." : "Clips you make will show up here."}
+              </p>
+              {clips.length > 0 && jobFilter ? (
+                <button
+                  type="button"
+                  onClick={showAllClips}
+                  className="mt-4 inline-flex h-11 items-center rounded-[10px] border border-border-strong px-5 text-sm font-semibold text-text-primary"
+                >
+                  Show all clips
+                </button>
+              ) : (
+                <Link
+                  href="/app"
+                  className="mt-4 inline-flex h-11 items-center rounded-[10px] bg-hype px-5 text-sm font-semibold text-bg"
+                >
+                  Make clips
+                </Link>
+              )}
+            </div>
+          )
         ) : (
-          <div className="grid gap-6 lg:grid-cols-[290px_1fr_340px]">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-[290px_1fr_340px]">
             {/* Left Column: QUEUE */}
             <div className="space-y-2.5">
               <div className="font-mono text-[11px] font-medium uppercase tracking-wider text-text-muted">
@@ -525,7 +592,7 @@ export default function ClipsPage() {
                       value={hookTitleDraft}
                       onChange={(e) => setHookTitleDraft(e.target.value)}
                       placeholder={`Clip #${activeClip.rank}`}
-                      className="flex-1 rounded-[10px] border border-border-strong bg-surface-sunken px-3 py-2 text-sm font-medium text-text-primary focus:border-hype focus:outline-none"
+                      className="min-w-0 flex-1 rounded-[10px] border border-border-strong bg-surface-sunken px-3 py-2 text-sm font-medium text-text-primary focus:border-hype focus:outline-none"
                     />
                     <button
                       type="button"
@@ -627,7 +694,7 @@ export default function ClipsPage() {
                       className="inline-flex items-center gap-1 text-xs font-semibold text-hype hover:underline disabled:opacity-50"
                     >
                       {rerenderingLayout && <Loader2 className="h-3 w-3 animate-spin" />}
-                      <span>Apply Layout (1 credit)</span>
+                      <span>Apply layout{hasAccount(user) ? " (1 credit)" : ""}</span>
                     </button>
                   </div>
                   <div className="grid grid-cols-3 rounded-[10px] bg-surface-sunken p-1 text-xs">
@@ -739,6 +806,7 @@ export default function ClipsPage() {
       {editingClip && (
         <TrimStudioModal
           clip={editingClip}
+          showCredits={hasAccount(user)}
           onClose={() => setEditingClip(null)}
           onQueued={() => {
             setStatusMsg("Re-render queued on Modal! Refresh in ~20s to view updated clip.");

@@ -4,9 +4,9 @@ import { useEffect, useState } from "react";
 import { Check, Coins } from "lucide-react";
 import {
   fetchLedger,
-  fetchMe,
-  getStoredToken,
+  hasAccount,
   LedgerEntry,
+  loadSession,
   startCheckout,
   UserProfile,
 } from "@/lib/api";
@@ -40,24 +40,25 @@ export default function BillingPage() {
   const [entries, setEntries] = useState<LedgerEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [askSignIn, setAskSignIn] = useState(false);
 
   useEffect(() => {
-    const token = getStoredToken();
-    if (!token) {
-      setLoading(false);
-      return;
-    }
-    Promise.all([fetchMe(), fetchLedger()])
-      .then(([u, l]) => {
+    loadSession()
+      .then(async (u) => {
         setUser(u);
-        setEntries(l.entries);
+        if (hasAccount(u)) setEntries((await fetchLedger()).entries);
       })
-      .catch(() => setUser(null))
+      .catch((err) => setError(err instanceof Error ? err.message : "Could not load your plan"))
       .finally(() => setLoading(false));
   }, []);
 
   async function handleBuy(productKey: string) {
     setError("");
+    if (!hasAccount(user)) {
+      setAskSignIn(true);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
     try {
       const { checkout_url } = await startCheckout(productKey);
       window.location.href = checkout_url;
@@ -67,25 +68,29 @@ export default function BillingPage() {
   }
 
   return (
-    <div className="min-h-screen bg-bg lg:pl-[228px]">
+    <div className="min-h-screen bg-bg pb-24 lg:pb-0 lg:pl-[228px]">
       <Navbar user={user} onSignOut={() => setUser(null)} />
 
       <main className="mx-auto max-w-5xl px-4 py-8 space-y-8">
         <div>
-          <h1 className="text-2xl font-bold text-white">Credits & Hybrid Plans</h1>
+          <h1 className="text-2xl font-bold text-white">Plans</h1>
           <p className="mt-1 text-sm text-zinc-400">
             Monthly plans include feature unlocks + recurring credits. Add non-expiring top-up packs anytime.
           </p>
         </div>
 
-        {loading ? null : !user ? (
+        {askSignIn && !hasAccount(user) && (
           <AuthGate
+            title="Sign in to buy a plan"
             onSuccess={(u) => {
               setUser(u);
+              setAskSignIn(false);
               fetchLedger().then((l) => setEntries(l.entries)).catch(() => {});
             }}
           />
-        ) : (
+        )}
+
+        {loading ? null : (
           <>
             {error && (
               <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-sm text-red-300">
@@ -143,8 +148,9 @@ export default function BillingPage() {
               </div>
             </div>
 
+            {hasAccount(user) && (
             <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-6">
-              <h3 className="text-base font-bold text-white">Credit Ledger</h3>
+              <h3 className="text-base font-bold text-white">Credit history</h3>
               <div className="mt-4 space-y-2">
                 {entries.map((e) => (
                   <div
@@ -171,6 +177,7 @@ export default function BillingPage() {
                 ))}
               </div>
             </div>
+            )}
           </>
         )}
       </main>

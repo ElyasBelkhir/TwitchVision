@@ -36,9 +36,13 @@ def _uuid() -> str:
 
 
 class SubscriptionTier(str, Enum):
+    GUEST = "guest"  # created on first run, no email or credits
     FREE = "free"
     CREATOR = "creator"
     PRO = "pro"
+
+
+WATERMARKED_TIERS = (SubscriptionTier.GUEST.value, SubscriptionTier.FREE.value)
 
 
 class JobStatus(str, Enum):

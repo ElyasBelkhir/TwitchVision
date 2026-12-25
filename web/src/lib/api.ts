@@ -166,6 +166,12 @@ export function setStoredToken(token: string | null): void {
   else localStorage.removeItem("tv_token");
 }
 
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
   const headers: Record<string, string> = {
@@ -179,7 +185,10 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || `Request failed (${res.status})`);
+    throw new ApiError(
+      typeof err.detail === "string" ? err.detail : `Request failed (${res.status})`,
+      res.status
+    );
   }
   return res.json();
 }
@@ -197,6 +206,69 @@ export async function fetchMe() {
   return apiFetch<UserProfile>("/v1/auth/me");
 }
 
+/** The saved user, or null for a first-time visitor or an expired session. */
+export async function loadSession(): Promise<UserProfile | null> {
+  if (!getStoredToken()) return null;
+  try {
+    return await fetchMe();
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      setStoredToken(null);
+      return null;
+    }
+    throw err;
+  }
+}
+
+/** Like loadSession, but starts a guest session when there is none. */
+export async function ensureSession(): Promise<UserProfile> {
+  const existing = await loadSession();
+  if (existing) return existing;
+  const guest = await apiFetch<UserProfile & { access_token: string }>("/v1/auth/guest", {
+    method: "POST",
+  });
+  setStoredToken(guest.access_token);
+  return guest;
+}
+
+/** True only for people who signed in; guests and visitors are not. */
+export function hasAccount(user: UserProfile | null): user is UserProfile {
+  return user !== null && user.tier !== "guest";
+}
+
+export interface ClipOptions {
+  preset: PromptPreset;
+  custom_prompt: string;
+  ai_mode: AIMode;
+  max_clips: number;
+  enable_captions: boolean;
+  lookback_minutes: number | null;
+  target_duration_range: ClipLengthRange;
+}
+
+export const DEFAULT_CLIP_OPTIONS: ClipOptions = {
+  preset: "funniest",
+  custom_prompt: "",
+  ai_mode: "standard",
+  max_clips: 3,
+  enable_captions: true,
+  lookback_minutes: null,
+  target_duration_range: "30-60",
+};
+
+/** Start a run for anyone, creating a guest session first if needed. */
+export async function startClipJob(vodUrl: string, options: ClipOptions = DEFAULT_CLIP_OPTIONS) {
+  await ensureSession();
+  const prompt = options.custom_prompt.trim();
+  return createJob({
+    ...options,
+    vod_url: vodUrl.trim(),
+    custom_prompt: prompt,
+    preset: prompt ? "custom" : options.preset,
+    scan_mode: prompt ? "deep_freeform" : "preset_hype",
+  });
+}
+
 export async function previewVod(payload: {
   vod_url: string;
   scan_mode: ScanMode;
@@ -212,7 +284,6 @@ export async function previewVod(payload: {
 
 export async function createJob(payload: {
   vod_url: string;
-  vod_duration_seconds: number;
   preset: PromptPreset;
   custom_prompt: string;
   ai_mode: AIMode;
@@ -337,10 +408,10 @@ export async function searchYouTubeVideos(query: string) {
   );
 }
 
+export type RecentJob = JobResponse & { preset: string; created_at: string };
+
 export async function fetchRecentJobs(limit = 6) {
-  return apiFetch<(JobResponse & { preset: string; created_at: string })[]>(
-    `/v1/jobs?limit=${limit}`
-  );
+  return apiFetch<RecentJob[]>(`/v1/jobs?limit=${limit}`);
 }
 
 export interface GuestClipItem {
@@ -372,20 +443,6 @@ export interface GuestJobResultResponse {
   is_owner: boolean;
   hype_moments: HypeMoment[];
   clips: GuestClipItem[];
-}
-
-export async function createGuestJob(vod_url: string, guest_cookie_id?: string | null) {
-  return apiFetch<{
-    job_id: string;
-    vod_id: string;
-    vod_url: string;
-    status: string;
-    guest_token: string;
-    guest_cookie_id: string;
-  }>("/v1/jobs/guest", {
-    method: "POST",
-    body: JSON.stringify({ vod_url, guest_cookie_id }),
-  });
 }
 
 export async function fetchGuestJobResult(jobId: string, guestToken?: string | null) {

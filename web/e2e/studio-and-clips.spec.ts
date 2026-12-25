@@ -7,6 +7,24 @@ const MOCK_USER = {
   tier: "pro",
 };
 
+const MOCK_GUEST = { user_id: "guest_1", email: "", tier: "guest", credit_balance: 0 };
+
+function mockJob(status: string, progress: number) {
+  return {
+    id: "job_123",
+    vod_id: "230001",
+    vod_url: "https://www.twitch.tv/videos/230001",
+    status,
+    stage: status === "completed" ? "complete" : "hype",
+    progress_percent: progress,
+    credits_reserved: 0,
+    credits_charged: 0,
+    error_message: null,
+    preset: "funniest",
+    created_at: "2026-12-01T05:00:00Z",
+  };
+}
+
 const MOCK_CHANNELS = [
   {
     login: "tarik",
@@ -86,6 +104,7 @@ const MOCK_PREVIEW = {
 const MOCK_CLIPS = [
   {
     id: "clip_1",
+    job_id: "job_123",
     vod_id: "vod_alpha",
     rank: 1,
     start_time: 410,
@@ -103,6 +122,7 @@ const MOCK_CLIPS = [
   },
   {
     id: "clip_2",
+    job_id: "job_old",
     vod_id: "vod_beta",
     rank: 2,
     start_time: 900,
@@ -120,7 +140,8 @@ const MOCK_CLIPS = [
   },
 ];
 
-async function setupApiMocks(page: Page, options?: { jobPollStatus?: "completed" | "running" }) {
+async function setupApiMocks(page: Page, options?: { startSignedOut?: boolean; jobError?: string }) {
+  let jobStarted = false;
   let pollCount = 0;
 
   await page.route("**/v1/**", async (route) => {
@@ -129,7 +150,10 @@ async function setupApiMocks(page: Page, options?: { jobPollStatus?: "completed"
     const method = req.method();
 
     if (url.includes("/v1/auth/me")) {
-      return route.fulfill({ json: MOCK_USER });
+      return route.fulfill({ json: options?.startSignedOut ? MOCK_GUEST : MOCK_USER });
+    }
+    if (url.endsWith("/v1/auth/guest") && method === "POST") {
+      return route.fulfill({ json: { ...MOCK_GUEST, access_token: "guest-token" } });
     }
     if (url.includes("/v1/vods/channels")) {
       return route.fulfill({ json: MOCK_CHANNELS });
@@ -141,51 +165,17 @@ async function setupApiMocks(page: Page, options?: { jobPollStatus?: "completed"
       return route.fulfill({ json: MOCK_PREVIEW });
     }
     if (url.endsWith("/v1/jobs") && method === "POST") {
-      return route.fulfill({
-        json: {
-          id: "job_123",
-          status: "running",
-          stage: "hype",
-          progress_percent: 35,
-          credits_reserved: 8,
-          credits_charged: 0,
-          error_message: null,
-          clips: [],
-        },
-      });
+      if (options?.jobError) {
+        return route.fulfill({ status: 502, json: { detail: options.jobError } });
+      }
+      jobStarted = true;
+      return route.fulfill({ status: 201, json: mockJob("queued", 0) });
     }
     if (url.includes("/v1/jobs?limit=") && method === "GET") {
-      return route.fulfill({
-        json: [
-          {
-            id: "job_prev",
-            status: "completed",
-            stage: "completed",
-            progress_percent: 100,
-            credits_reserved: 8,
-            credits_charged: 8,
-            error_message: null,
-            clips: [],
-            preset: "funniest",
-            created_at: "2026-11-30T05:00:00Z",
-          },
-        ],
-      });
-    }
-    if (url.includes("/v1/jobs/job_123") && method === "GET") {
+      if (!jobStarted) return route.fulfill({ json: [] });
       pollCount += 1;
-      const done = options?.jobPollStatus === "completed" || pollCount >= 1;
       return route.fulfill({
-        json: {
-          id: "job_123",
-          status: done ? "completed" : "running",
-          stage: done ? "completed" : "render",
-          progress_percent: done ? 100 : 80,
-          credits_reserved: 8,
-          credits_charged: done ? 8 : 0,
-          error_message: null,
-          clips: [],
-        },
+        json: [pollCount > 1 ? mockJob("completed", 100) : mockJob("running", 35)],
       });
     }
     if (url.endsWith("/v1/clips") && method === "GET") {
@@ -214,81 +204,91 @@ async function seedAuth(page: Page) {
   });
 }
 
-test("Landing: public landing page renders signed-out and guest /sample works", async ({
+test("Landing: a first-time visitor gets from a link to clips without signing in", async ({
   page,
 }) => {
+  await setupApiMocks(page, { startSignedOut: true });
   await page.goto("/");
   await expect(
     page.getByRole("heading", { name: /Find the moments your chat lost it/i })
   ).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Pricing" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "FAQ" })).toBeVisible();
 
-  await page.getByRole("link", { name: /Try a sample VOD/i }).click();
-  await expect(page).toHaveURL(/\/sample/);
-  await expect(page.getByText(/Sign in to see all 6/i).first()).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Export these clips free" })).toBeVisible();
+  await page.getByPlaceholder("Paste a Twitch VOD or YouTube link").fill(
+    "https://www.twitch.tv/videos/230001"
+  );
+  await page.getByRole("button", { name: "Find my clips" }).click();
+
+  await expect(page).toHaveURL(/\/clips\?job_id=job_123/);
+  await expect(page.getByRole("progressbar")).toBeVisible();
+  await expect(page.getByText("INSANE 1v5 CLUTCH").first()).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole("link", { name: "Download MP4" })).toBeVisible();
+  // Only the new run's clips are shown until the person asks for the rest
+  await expect(page.getByText("INSTANT KARMA FAIL")).toHaveCount(0);
+  await page.getByRole("button", { name: "Show all clips" }).click();
+  await expect(page.getByText("INSTANT KARMA FAIL").first()).toBeVisible();
 });
 
-test("Studio: 1-click Top Channel triggers preview and clickable HypeTimeline", async ({
+test("Landing: sample result opens without a sign-in form", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("link", { name: /See an example result/i }).click();
+  await expect(page).toHaveURL(/\/sample/);
+  await expect(page.getByText("Raid arrival reaction")).toBeVisible();
+  await expect(page.getByPlaceholder("you@example.com")).toHaveCount(0);
+});
+
+test("Create and My clips open signed out, with no sign-in form", async ({ page }) => {
+  await setupApiMocks(page, { startSignedOut: true });
+  for (const path of ["/app", "/clips", "/timeline"]) {
+    await page.goto(path);
+    await expect(
+      page.getByRole("navigation").getByRole("link", { name: "My clips" }).last()
+    ).toBeVisible();
+    await expect(page.getByPlaceholder("you@example.com")).toHaveCount(0);
+  }
+  await expect(page).toHaveURL(/\/clips$/);
+  await expect(page.getByText("Clips you make will show up here.")).toBeVisible();
+});
+
+test("Create: an error keeps the link and explains what happened", async ({ page }) => {
+  await setupApiMocks(page, { startSignedOut: true, jobError: "We couldn't open that video." });
+  await page.goto("/app");
+  await page.getByLabel("Video link").fill("https://www.twitch.tv/videos/1");
+  await page.getByRole("button", { name: "Find my clips" }).click();
+  await expect(page.getByText("We couldn't open that video.")).toBeVisible();
+  await expect(page.getByLabel("Video link")).toHaveValue("https://www.twitch.tv/videos/1");
+});
+
+test("Create: pick a stream, and find saved searches and the timeline under Options", async ({
   page,
 }) => {
   await seedAuth(page);
   await setupApiMocks(page);
-
   await page.goto("/app");
+  const link = page.getByLabel("Video link");
 
-  // Category tabs and search box should render
-  await expect(page.getByRole("button", { name: "IRL & Drama" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "YouTube · Podcasts & Longform" })).toBeVisible();
-
-  // Search for a streamer and pick their VOD (auto-expanded)
   await page.getByPlaceholder("Search any Twitch streamer or VOD...").fill("jason");
   await page.getByRole("button", { name: /BIGGEST VAL CREATOR TOURNAMENT/i }).click();
-  await expect(page.locator('input[placeholder*="twitch.tv/tarik"]')).toHaveValue(
-    "https://www.twitch.tv/videos/2944714058"
-  );
+  await expect(link).toHaveValue("https://www.twitch.tv/videos/2944714058");
 
-  // Switch to Gaming & Esports tab and click tarik
   await page.getByRole("button", { name: "Gaming & Esports" }).click();
-  const tarikBtn = page.getByRole("button", { name: /tarik/i }).first();
-  await expect(tarikBtn).toBeVisible();
+  await page.getByRole("button", { name: /tarik/i }).first().click();
+  await expect(link).toHaveValue("https://www.twitch.tv/tarik");
 
-  // Clicking a live channel fills URL and runs Free Hype Scan
-  await tarikBtn.click();
-  await expect(page.locator('input[placeholder*="twitch.tv/tarik"]')).toHaveValue(
-    "https://www.twitch.tv/tarik"
-  );
-  await expect(page.getByText("tarik LIVE", { exact: true }).first()).toBeVisible();
-
-  // HypeTimeline spike bars render; clicking recipe chip populates custom prompt
+  await page.getByRole("button", { name: "Options" }).click();
+  await page.getByRole("button", { name: "Drama & Friend Lore" }).click();
+  await page.getByRole("button", { name: "Preview hype timeline" }).click();
   await expect(page.getByRole("heading", { name: "Hype timeline" })).toBeVisible();
   await expect(page.getByText("KEKW", { exact: true }).first()).toBeVisible();
-  await page.getByRole("button", { name: "Drama & Friend Lore" }).click();
-  await expect(page.getByText("Using custom prompt below")).toBeVisible();
-});
 
-test("Studio: Generate Clips shows 5-stage stepper and resumes job across reload", async ({
-  page,
-}) => {
-  await seedAuth(page);
-  await setupApiMocks(page, { jobPollStatus: "completed" });
-
-  await page.goto("/app");
-  await page.locator('input[placeholder*="twitch.tv/tarik"]').fill("https://www.twitch.tv/tarik");
-
-  await page.getByRole("button", { name: /Generate Clips/i }).click();
-
-  // 5-stage stepper visible
-  await expect(page.getByText("1080p Render")).toBeVisible();
-  await expect(page.getByText("AI Ranker", { exact: true })).toBeVisible();
-
-  const savedJobId = await page.evaluate(() => window.localStorage.getItem("tv_active_job_id"));
-  expect(savedJobId).toBe("job_123");
-
-  // Reloading resumes active job and reaches completed state
-  await page.reload();
-  await expect(page.getByRole("link", { name: /View Generated Clips/i })).toBeVisible();
+  const [req] = await Promise.all([
+    page.waitForRequest((r) => r.url().endsWith("/v1/jobs") && r.method() === "POST"),
+    page.getByRole("button", { name: "Find my clips" }).click(),
+  ]);
+  expect(req.postDataJSON()).toMatchObject({
+    preset: "custom",
+    scan_mode: "deep_freeform",
+    lookback_minutes: 30,
+  });
 });
 
 test("Clips: filter by VOD, sort by duration, and toggle transcript", async ({ page }) => {

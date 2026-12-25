@@ -73,12 +73,8 @@ export function GuestResultView({
     setAuthError("");
     try {
       await loginByEmail(email.trim());
-      if (!isSample) {
-        await claimGuestJob(data.id, guestToken);
-        onClaimed?.();
-      } else {
-        window.location.href = "/app";
-      }
+      await claimGuestJob(data.id, guestToken);
+      onClaimed?.();
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : "Sign in failed");
     } finally {
@@ -101,10 +97,17 @@ export function GuestResultView({
           </Link>
 
           <div className="flex items-center gap-3">
-            {!data.is_owner ? (
+            {isSample ? (
+              <Link
+                href="/app"
+                className="inline-flex h-10 items-center rounded-[10px] bg-accent px-4 text-xs font-semibold text-bg transition hover:bg-accent-hover"
+              >
+                Make my clips
+              </Link>
+            ) : !data.is_owner ? (
               <>
                 <span className="hidden text-xs text-text-muted sm:inline">
-                  {isSample ? "Sample preview" : "Previewing as guest"}
+                  Previewing as guest
                 </span>
                 <a
                   href="#export-gate"
@@ -229,6 +232,7 @@ export function GuestResultView({
                           ) : (
                             <button
                               type="button"
+                              disabled={!clip.video_url}
                               onClick={() => clip.video_url && setPlayingId(clip.id)}
                               className="group relative flex h-full w-full items-center justify-center bg-surface-sunken"
                             >
@@ -239,9 +243,15 @@ export function GuestResultView({
                                   className="absolute inset-0 h-full w-full object-cover opacity-80 transition group-hover:opacity-100"
                                 />
                               )}
-                              <span className="relative z-10 flex h-12 w-12 items-center justify-center rounded-full bg-surface-selected/90 text-text transition group-hover:bg-accent group-hover:text-bg">
-                                <Play className="ml-0.5 h-4 w-4 fill-current" />
-                              </span>
+                              {clip.video_url ? (
+                                <span className="relative z-10 flex h-12 w-12 items-center justify-center rounded-full bg-surface-selected/90 text-text transition group-hover:bg-accent group-hover:text-bg">
+                                  <Play className="ml-0.5 h-4 w-4 fill-current" />
+                                </span>
+                              ) : (
+                                <span className="relative z-10 px-4 text-center text-sm font-semibold text-text-secondary">
+                                  {clip.hook_caption}
+                                </span>
+                              )}
                             </button>
                           )}
                         </div>
@@ -264,7 +274,22 @@ export function GuestResultView({
 
           {/* Right Column: Export / Sign-In Gate */}
           <aside id="export-gate" className="lg:sticky lg:top-6 lg:self-start">
-            {data.is_owner ? (
+            {isSample ? (
+              <div className="space-y-4 rounded-[18px] border border-border bg-surface p-6">
+                <h2 className="font-display text-lg font-bold text-text">Try it on your stream</h2>
+                <p className="text-sm text-text-muted">
+                  This is an example of a finished result. Paste your own link to get clips you can
+                  watch and download. No account needed.
+                </p>
+                <Link
+                  href="/app"
+                  className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[12px] bg-accent text-sm font-semibold text-bg transition hover:bg-accent-hover"
+                >
+                  <span>Make my clips</span>
+                  <ArrowRight className="h-4 w-4" />
+                </Link>
+              </div>
+            ) : data.is_owner ? (
               <div className="rounded-[18px] border border-border bg-surface p-6 space-y-4">
                 <h2 className="font-display text-lg font-bold text-text">
                   All {totalCount} clips unlocked
@@ -289,28 +314,7 @@ export function GuestResultView({
                   Sign in to unlock all {totalCount} clips, captions and vertical exports. You get 10 free credits, no card needed.
                 </p>
 
-                <div className="mt-5 space-y-2.5">
-                  <Link
-                    href="/app"
-                    className="flex h-11 w-full items-center justify-center rounded-[10px] border border-border-strong bg-surface-sunken text-xs font-semibold text-text transition hover:border-accent"
-                  >
-                    Continue with Twitch
-                  </Link>
-                  <Link
-                    href="/app"
-                    className="flex h-11 w-full items-center justify-center rounded-[10px] border border-border-strong bg-surface-sunken text-xs font-semibold text-text transition hover:border-accent"
-                  >
-                    Continue with Google
-                  </Link>
-                </div>
-
-                <div className="my-4 flex items-center gap-3 text-[11px] text-text-muted">
-                  <span className="h-px flex-1 bg-border" />
-                  <span>or</span>
-                  <span className="h-px flex-1 bg-border" />
-                </div>
-
-                <form onSubmit={handleEmailSignIn} className="space-y-3">
+                <form onSubmit={handleEmailSignIn} className="mt-5 space-y-3">
                   <div>
                     <label className="mb-1.5 block text-xs font-medium text-text-secondary">
                       Email
@@ -330,7 +334,7 @@ export function GuestResultView({
                     disabled={signingIn}
                     className="h-11 w-full rounded-[10px] bg-accent text-sm font-semibold text-bg transition hover:bg-accent-hover disabled:opacity-50"
                   >
-                    {signingIn ? "Signing in..." : "Send magic link"}
+                    {signingIn ? "Signing in..." : "Continue with email"}
                   </button>
                 </form>
 

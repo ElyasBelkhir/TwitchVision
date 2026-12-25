@@ -42,7 +42,7 @@ async def _run_job_async(job_id: str) -> None:
     from sqlalchemy import select
 
     from api.db import AsyncSessionLocal
-    from api.models_db import Clip, Job, JobStatus, SubscriptionTier, User, VodCache
+    from api.models_db import WATERMARKED_TIERS, Clip, Job, JobStatus, User, VodCache
     from api.services.credits import estimate_job_credits, refund_credits
     from api.services.storage import R2Storage
     from core.models import AIMode, PipelineProgress, PromptPreset, ScanMode, TranscriptSegment
@@ -98,7 +98,7 @@ async def _run_job_async(job_id: str) -> None:
             "credits_reserved": job.credits_reserved,
             "watermark": (
                 "TwitchVision.ai"
-                if (not user or user.tier == SubscriptionTier.FREE.value)
+                if (not user or user.tier in WATERMARKED_TIERS)
                 else None
             ),
         }
@@ -297,7 +297,7 @@ async def _run_rerender_async(
     from sqlalchemy import select
 
     from api.db import AsyncSessionLocal
-    from api.models_db import Clip, Job, SubscriptionTier, User
+    from api.models_db import WATERMARKED_TIERS, Clip, Job, User
     from api.services.storage import R2Storage
     from core.ingest import download_youtube_media, extract_hls_segment, fetch_vod_metadata
     from core.models import CaptionStyle, RankedClip
@@ -321,7 +321,7 @@ async def _run_rerender_async(
         if not high_url:
             return
 
-        watermark = "TwitchVision.ai" if user.tier == SubscriptionTier.FREE.value else None
+        watermark = "TwitchVision.ai" if user.tier in WATERMARKED_TIERS else None
         dur = max(5.0, end_time - start_time)
         with tempfile.TemporaryDirectory(prefix="tv_rerender_") as tmp:
             tmp_dir = Path(tmp)

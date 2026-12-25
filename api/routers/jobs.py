@@ -5,7 +5,6 @@ Jobs Router:
 - SSE progress streaming
 """
 import asyncio
-import hashlib
 import json
 import logging
 import time
@@ -17,12 +16,12 @@ import jwt
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db import get_db
-from api.models_db import Clip, GuestSession, Job, JobStatus, User, VodCache
-from api.routers.auth import create_access_token, get_current_user
+from api.models_db import Clip, GuestSession, Job, JobStatus, SubscriptionTier, User, VodCache
+from api.routers.auth import create_access_token, get_current_user, hash_client_ip
 from api.services.credits import (
     InsufficientCreditsError,
     TierLimitExceededError,
@@ -41,7 +40,8 @@ router = APIRouter(prefix="/v1/jobs", tags=["jobs"])
 
 class CreateJobRequest(BaseModel):
     vod_url: str
-    vod_duration_seconds: float = Field(default=3600.0, gt=0.0)
+    # Looked up from the VOD when omitted
+    vod_duration_seconds: Optional[float] = Field(default=None, gt=0.0)
     preset: PromptPreset = PromptPreset.FUNNIEST
     custom_prompt: str = ""
     ai_mode: AIMode = AIMode.STANDARD
@@ -82,6 +82,37 @@ def _dispatch_worker(job_id: str) -> None:
                 time.sleep(1.0)
 
 
+async def _enforce_guest_limits(user: User, db: AsyncSession) -> None:
+    """Optional caps on guest runs; both are off (0) by default. Failed runs don't count."""
+    settings = get_settings()
+    if not (settings.GUEST_DAILY_RUN_LIMIT or settings.GUEST_TOTAL_DAILY_RUN_LIMIT):
+        return
+    recent_guest_runs = (
+        select(func.count(Job.id))
+        .join(User, Job.user_id == User.id)
+        .where(
+            User.tier == SubscriptionTier.GUEST.value,
+            Job.status != JobStatus.FAILED.value,
+            Job.created_at >= datetime.now(timezone.utc) - timedelta(hours=24),
+        )
+    )
+    if settings.GUEST_TOTAL_DAILY_RUN_LIMIT:
+        total = await db.scalar(recent_guest_runs)
+        if total >= settings.GUEST_TOTAL_DAILY_RUN_LIMIT:
+            raise HTTPException(
+                status_code=429, detail="Free runs are used up for today. Try again tomorrow."
+            )
+    if settings.GUEST_DAILY_RUN_LIMIT:
+        my_ip = select(GuestSession.ip_hash).where(GuestSession.cookie_id == user.id)
+        same_visitor = select(GuestSession.cookie_id).where(GuestSession.ip_hash.in_(my_ip))
+        mine = await db.scalar(recent_guest_runs.where(User.id.in_(same_visitor)))
+        if mine >= settings.GUEST_DAILY_RUN_LIMIT:
+            raise HTTPException(
+                status_code=429,
+                detail="You've used today's free runs. Try again tomorrow, or sign in for more.",
+            )
+
+
 @router.post("", response_model=JobResponse, status_code=201)
 async def create_job(
     body: CreateJobRequest,
@@ -96,6 +127,23 @@ async def create_job(
         raise HTTPException(status_code=403, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+
+    is_guest = user.tier == SubscriptionTier.GUEST.value
+    # Guests aren't charged, so never trust their stated duration for the length limit
+    if body.vod_duration_seconds is None or is_guest:
+        try:
+            meta = await asyncio.to_thread(fetch_vod_metadata, vod_url)
+            body.vod_duration_seconds = float(meta.duration_seconds or 3600.0)
+            if meta.is_live and body.lookback_minutes is None:
+                body.lookback_minutes = 30
+        except VodAccessError as e:
+            raise HTTPException(status_code=403, detail=str(e)) from e
+        except Exception as e:
+            logger.warning("Metadata lookup failed for %s: %s", vod_url, e)
+            raise HTTPException(
+                status_code=502,
+                detail="We couldn't open that video. Check the link and try again.",
+            ) from e
 
     est_duration = (
         min(body.vod_duration_seconds, body.lookback_minutes * 60.0)
@@ -148,13 +196,16 @@ async def create_job(
                 error_message=existing_job.error_message,
             )
 
+    if is_guest:
+        await _enforce_guest_limits(user, db)
+
     cache_res = await db.execute(select(VodCache).where(VodCache.vod_id == vod_id))
     cached = cache_res.scalar_one_or_none()
     has_cached_transcript = bool(cached and cached.transcript_r2_key and not body.lookback_minutes)
 
     est_credits = (
         0
-        if is_admin_email(user.email)
+        if is_guest or is_admin_email(user.email)
         else estimate_job_credits(
             duration_seconds=est_duration,
             scan_mode=body.scan_mode,
@@ -219,14 +270,6 @@ class CreateGuestJobRequest(BaseModel):
     guest_cookie_id: Optional[str] = None
 
 
-def _hash_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "")
-    raw_ip = (fwd.split(",")[0].strip() if fwd else "") or (
-        request.client.host if request.client else "unknown"
-    )
-    return hashlib.sha256(raw_ip.encode("utf-8")).hexdigest()
-
-
 def _decode_guest_session_id(guest_token: Optional[str]) -> Optional[str]:
     if not guest_token:
         return None
@@ -257,7 +300,7 @@ async def create_guest_job(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
-    ip_hash = _hash_ip(request)
+    ip_hash = hash_client_ip(request)
     cookie_id = (body.guest_cookie_id or "").strip() or str(uuid.uuid4())
     cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
 
@@ -364,7 +407,7 @@ async def get_guest_job_result(
 
     cache_res = await db.execute(select(VodCache).where(VodCache.vod_id == job.vod_id))
     vod_cache = cache_res.scalar_one_or_none()
-    hype_summary = (vod_cache.hype_summary_json or {}) if vod_cache else {}
+    hype_moments = (vod_cache.hype_summary_json or []) if vod_cache else []
 
     clips_res = await db.execute(
         select(Clip).where(Clip.job_id == job.id).order_by(Clip.rank.asc())
@@ -408,7 +451,7 @@ async def get_guest_job_result(
         "progress_percent": job.progress_percent,
         "error_message": job.error_message,
         "is_owner": is_owner,
-        "hype_moments": hype_summary.get("hype_moments") or [],
+        "hype_moments": hype_moments,
         "clips": clips_out,
     }
 
@@ -495,6 +538,7 @@ async def list_jobs(
             "status": j.status,
             "stage": j.stage,
             "progress_percent": j.progress_percent,
+            "error_message": j.error_message,
             "credits_reserved": j.credits_reserved,
             "credits_charged": j.credits_charged,
             "created_at": j.created_at.isoformat(),
