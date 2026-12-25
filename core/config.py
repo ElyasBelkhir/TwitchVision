@@ -75,8 +75,8 @@ class Settings(BaseSettings):
     REACTION_LOOKBACK_SEC: float = 20.0
     REACTION_LOOKAHEAD_SEC: float = 15.0
     MIN_MESSAGES_PER_WINDOW: int = 8
-    MAX_CANDIDATE_WINDOWS: int = 12
-    MAX_MULTIMODAL_CANDIDATES: int = 6
+    MAX_CANDIDATE_WINDOWS: int = 16
+    MAX_MULTIMODAL_CANDIDATES: int = 10
 
     # Clip Render Settings
     MIN_CLIP_DURATION: float = 15.0

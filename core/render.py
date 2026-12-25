@@ -81,19 +81,31 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     events: List[str] = []
-    chunk_size = 3
-    for i in range(0, len(filtered), chunk_size):
-        group = filtered[i : i + chunk_size]
+    groups: List[List[TranscriptWord]] = []
+    for w in filtered:
+        prev = groups[-1] if groups else None
+        if prev and len(prev) < 3 and w.start - prev[-1].end < 0.6 and not prev[-1].word.endswith((".", "?", "!")):
+            prev.append(w)
+        else:
+            groups.append([w])
+    for i, group in enumerate(groups):
         g_start = max(0.0, group[0].start - clip_start)
         g_end = max(g_start + 0.2, group[-1].end - clip_start)
+        if i + 1 < len(groups):
+            g_end = min(g_end, max(g_start + 0.05, groups[i + 1][0].start - clip_start))
 
         karaoke_parts = []
+        cursor = group[0].start
         for w in group:
+            gap_cs = int(round((w.start - cursor) * 100))
+            if gap_cs > 0:
+                karaoke_parts.append(f"{{\\k{gap_cs}}}")
+            cursor = max(cursor, w.end)
             dur_cs = max(10, int(round((w.end - w.start) * 100)))
             safe_word = w.word.replace("{", "").replace("}", "").upper()
             karaoke_parts.append(f"{{\\k{dur_cs}}}{safe_word}")
 
-        line_text = " ".join(karaoke_parts)
+        line_text = " ".join(karaoke_parts).replace("} {", "}{")
         events.append(
             f"Dialogue: 0,{_format_ass_time(g_start)},{_format_ass_time(g_end)},Default,,0,0,0,,{line_text}"
         )

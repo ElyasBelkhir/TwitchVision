@@ -6,7 +6,10 @@ Uses the official `google-genai` SDK with:
 - Two-tiered model routing (Flash-Lite standard vs Flash Pro judge)
 - Guaranteed Gemini File API cleanup in `finally`
 """
+import logging
+import math
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -27,6 +30,19 @@ from core.models import (
     WebcamRegion,
 )
 from core.transcribe import format_annotated_transcript
+
+logger = logging.getLogger(__name__)
+
+# Long videos are read in slices: one pass over hours of talk skips most of it.
+DISCOVERY_SLICE_SEC = 2700.0
+DISCOVERY_SLICE_OVERLAP_SEC = 90.0
+
+# (seconds before a chat peak, seconds after). Chat reacts late, so most of the window is setup.
+PEAK_WINDOWS: Dict[str, Tuple[float, float]] = {
+    "15-30": (28.0, 12.0),
+    "30-60": (45.0, 18.0),
+    "60-90": (75.0, 20.0),
+}
 
 PRESET_INSTRUCTIONS: Dict[PromptPreset, str] = {
     PromptPreset.FUNNIEST: (
@@ -52,6 +68,8 @@ PRESET_INSTRUCTIONS: Dict[PromptPreset, str] = {
 class _ProposedInterval(BaseModel):
     start_time: float
     end_time: float
+    payoff_time: float = 0.0
+    match_score: float = 5.0
     reason: str
 
 
@@ -72,6 +90,7 @@ class _SingleClipEvalSchema(BaseModel):
     wide_action: bool = False
     trim_start_offset_sec: float = Field(ge=0.0)
     trim_end_offset_sec: float = Field(ge=0.0)
+    payoff_offset_sec: float = 0.0
     hook_caption: str = ""
     funny_moment_timestamp: str = ""
     visual_description: str = ""
@@ -80,27 +99,106 @@ class _SingleClipEvalSchema(BaseModel):
     hook_strength: str = ""
     shareability_reason: str = ""
     webcam_quadrant: WebcamQuadrant = WebcamQuadrant.NONE
-    webcam_x: Optional[float] = None
-    webcam_y: Optional[float] = None
-    webcam_w: Optional[float] = None
-    webcam_h: Optional[float] = None
+    webcam_box_2d: List[int] = Field(default_factory=list)
+
+
+def is_custom_search(custom_prompt: str) -> bool:
+    return bool(custom_prompt.strip())
 
 
 def build_intent_prompt(preset: PromptPreset, custom_prompt: str = "") -> str:
-    if custom_prompt.strip():
-        if preset == PromptPreset.CUSTOM:
-            return f"Primary goal — find and rank clips matching this exact request: {custom_prompt.strip()}"
-        base = PRESET_INSTRUCTIONS.get(preset, PRESET_INSTRUCTIONS[PromptPreset.FUNNIEST])
-        return f"Primary goal: {custom_prompt.strip()}\nSecondary style guide: {base}"
+    if is_custom_search(custom_prompt):
+        return (
+            f'Find moments that match this request: "{custom_prompt.strip()}"\n'
+            "Read it the way a person would: cover synonyms, slang, nicknames and the obvious "
+            "intent, not just the exact words. If it lists several things, a moment only needs one "
+            "of them. A moment that is entertaining but does not match is a wrong answer."
+        )
     return PRESET_INSTRUCTIONS.get(preset, PRESET_INSTRUCTIONS[PromptPreset.FUNNIEST])
+
+
+def rank_score(clip: RankedClip, custom_prompt: str = "") -> float:
+    """How good a pick this is. For a custom search, matching the request counts most."""
+    if is_custom_search(custom_prompt):
+        return clip.intent_match_score * 0.65 + clip.overall_score * 0.35
+    return clip.overall_score * 0.6 + clip.intent_match_score * 0.4
+
+
+def overlap_ratio(a_start: float, a_end: float, b_start: float, b_end: float) -> float:
+    """Shared time as a fraction of the shorter interval."""
+    shared = min(a_end, b_end) - max(a_start, b_start)
+    return max(0.0, shared) / max(0.1, min(a_end - a_start, b_end - b_start))
 
 
 def _parse_duration_bounds(target_duration_range: str) -> Tuple[float, float]:
     if target_duration_range == "15-30":
         return 14.0, 32.0
     if target_duration_range == "60-90":
-        return 45.0, 92.0
-    return 14.0, 60.0
+        return 50.0, 92.0
+    return 24.0, 62.0
+
+
+def max_window_sec(target_duration_range: str) -> float:
+    """Longest stretch of video to show the judge for one candidate."""
+    return sum(PEAK_WINDOWS.get(target_duration_range, PEAK_WINDOWS["30-60"]))
+
+
+def peak_window(
+    peak_time: float, vod_duration: float, target_duration_range: str, is_replay_peak: bool = False
+) -> Tuple[float, float]:
+    """Window around a chat spike, or around a YouTube "most replayed" peak (which has no lag)."""
+    before, after = PEAK_WINDOWS.get(target_duration_range, PEAK_WINDOWS["30-60"])
+    if is_replay_peak:
+        before = after = (before + after) / 2.0
+    start = max(0.0, peak_time - before)
+    end = peak_time + after
+    return start, (min(vod_duration, end) if vod_duration > 0 else end)
+
+
+def _discover_in_slice(
+    client: genai.Client,
+    annotated: str,
+    slice_start: float,
+    slice_end: float,
+    intent: str,
+    limit: int,
+    target_duration_range: str,
+    video_context: str,
+) -> List[_ProposedInterval]:
+    prompt = f"""You are an expert short-form video editor finding moments to clip for TikTok, Reels and Shorts.
+{video_context}
+This is the part of the video from {slice_start:.0f}s to {slice_end:.0f}s.
+
+WHAT TO FIND:
+{intent}
+
+HOW TO READ THE TIMELINE:
+- Every line starts with its time in seconds from the start of the video, like [1234s].
+- The transcript is automatic: names, games and slang are often misspelled. Judge by meaning and sound.
+- [CHAT SPIKE] lines show viewers reacting, usually 5 to 15 seconds after the thing that caused it. What viewers type can reveal something you can't hear, such as a death, a jumpscare or someone walking in.
+- [MOST REPLAYED] lines mark parts that viewers rewatch.
+
+INSTRUCTIONS:
+1. Propose up to {limit} separate moments. Fewer, or none, is right when little here fits.
+2. Each one must make sense to someone who has seen nothing else: start where the setup begins and end just after the payoff and the reaction to it. Aim for {target_duration_range} seconds.
+3. start_time, end_time and payoff_time (the punchline, play or key line) are seconds from the start of the video, taken from the [..s] markers.
+4. match_score is 0 to 10 for how well it fits WHAT TO FIND. Use the whole range.
+5. reason: one sentence on what happens.
+
+TIMELINE:
+{annotated}
+"""
+    response = _generate_with_fallback(
+        client=client,
+        primary_model=get_settings().GEMINI_STANDARD_MODEL,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=_ProposalResponse,
+            temperature=0.2,
+        ),
+    )
+    return _ProposalResponse.model_validate_json(response.text).candidates
 
 
 def discover_candidates_from_map(
@@ -111,58 +209,74 @@ def discover_candidates_from_map(
     custom_prompt: str = "",
     max_candidates: int = 10,
     target_duration_range: str = "30-60",
+    video_context: str = "",
 ) -> List[CandidateWindow]:
     """
-    Stage 2B: Read annotated transcript + chat spikes to propose semantic clip intervals.
+    Stage 2B: Read the whole transcript + chat spikes, slice by slice, and propose clip windows.
     """
     settings = get_settings()
     if not settings.GEMINI_API_KEY:
         raise ValueError("GEMINI_API_KEY is not configured")
 
-    annotated = format_annotated_transcript(segments, hype_moments)
+    times = [s.start for s in segments] + [m.peak_time for m in hype_moments]
+    if not times:
+        return []
+    first, last = min(times), max([s.end for s in segments] + [m.peak_time for m in hype_moments])
+    n_slices = max(1, math.ceil((last - first) / DISCOVERY_SLICE_SEC))
+    slice_len = (last - first) / n_slices
+    slices = []
+    for i in range(n_slices):
+        lo = first + i * slice_len
+        hi = last if i == n_slices - 1 else lo + slice_len + DISCOVERY_SLICE_OVERLAP_SEC
+        annotated = format_annotated_transcript(segments, hype_moments, start=lo, end=hi)
+        if annotated:
+            slices.append((lo, hi, annotated))
+
     intent = build_intent_prompt(preset, custom_prompt)
-
-    prompt = f"""You are an expert short-form video editor curating TikTok/Reels/Shorts clips from a Twitch VOD (duration: {vod_duration:.0f}s).
-
-USER INTENT:
-{intent}
-
-INSTRUCTIONS:
-1. Read the annotated transcript and [CHAT SPIKE] markers below.
-2. Select up to {max_candidates} distinct candidate moments that BEST match the user's intent.
-3. Align each interval to natural setup-to-payoff boundaries (typically {target_duration_range} seconds long) so the clip starts on the setup/hook and ends right after the reaction.
-4. Return timestamps in seconds from VOD start (0 to {vod_duration:.0f}).
-
-ANNOTATED TIMELINE:
-{annotated}
-"""
-
+    per_slice = max(5, math.ceil(max_candidates * 1.5 / max(1, len(slices))))
     client = genai.Client(api_key=settings.GEMINI_API_KEY)
-    response = client.models.generate_content(
-        model=settings.GEMINI_STANDARD_MODEL,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=_ProposalResponse,
-            temperature=0.2,
-        ),
-    )
 
-    parsed = _ProposalResponse.model_validate_json(response.text)
+    def _run(item):
+        lo, hi, annotated = item
+        try:
+            return _discover_in_slice(
+                client, annotated, lo, hi, intent, per_slice, target_duration_range, video_context
+            )
+        except Exception as exc:
+            logger.warning("Discovery failed for %.0fs-%.0fs: %s", lo, hi, exc)
+            return exc
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(_run, slices))
+    errors = [r for r in results if isinstance(r, Exception)]
+    if errors and len(errors) == len(results):
+        raise errors[0]
+    proposals = [p for r in results if not isinstance(r, Exception) for p in r]
+    proposals.sort(key=lambda p: p.match_score, reverse=True)
+
+    cap = max_window_sec(target_duration_range)
+    limit = vod_duration if vod_duration > 0 else last
     windows: List[CandidateWindow] = []
-    for idx, item in enumerate(parsed.candidates[:max_candidates]):
-        start = max(0.0, item.start_time)
-        end = min(vod_duration, max(start + 12.0, item.end_time))
-        if end - start > 50.0:
-            end = start + 45.0
+    for item in proposals:
+        # Leave room either side so the judge, who sees the video, can pick the exact cut
+        start = max(0.0, item.start_time - 6.0)
+        end = min(limit, max(item.end_time, item.start_time + 12.0) + 6.0)
+        payoff = item.payoff_time if item.start_time <= item.payoff_time <= item.end_time else None
+        if end - start > cap:
+            if payoff is not None:
+                end = min(end, max(payoff + 12.0, start + cap))
+            start = max(start, end - cap)
+        if end - start < 10.0:
+            continue
+        if any(overlap_ratio(start, end, w.start_time, w.end_time) > 0.5 for w in windows):
+            continue
         windows.append(
             CandidateWindow(
-                candidate_id=idx,
-                start_time=start,
-                end_time=end,
-                reason=item.reason,
+                candidate_id=len(windows), start_time=start, end_time=end, reason=item.reason
             )
         )
+        if len(windows) >= max_candidates:
+            break
     return windows
 
 
@@ -188,15 +302,21 @@ def triage_candidates_by_transcript(
         return candidates[:top_k]
 
     intent = build_intent_prompt(preset, custom_prompt)
+    preference = (
+        "Judge only by how likely each one is to match; a quiet moment that matches beats a loud one that doesn't."
+        if is_custom_search(custom_prompt)
+        else "Prefer clear spoken reactions, comedy or storytelling over silence, generic chatter, "
+        "sponsor reads, and thanking people for subs and donations."
+    )
     lines = []
     for c in candidates:
-        txt = (c.transcript_text or "").strip()[:350] or "(no speech detected)"
+        txt = (c.transcript_text or "").strip()[:700] or "(no speech detected)"
         lines.append(f"ID {c.candidate_id} | {c.reason} | Speech: \"{txt}\"")
 
     prompt = (
         f"Select the top {top_k} candidate IDs most likely to satisfy this goal:\n"
         f"{intent}\n\n"
-        f"Prefer candidates with clear spoken reaction/comedy/storytelling over silent or generic chatter.\n\n"
+        f"Put the best first. {preference}\n\n"
         f"CANDIDATES:\n" + "\n".join(lines)
     )
 
@@ -264,6 +384,27 @@ def _format_rel_ts(rel_sec: float) -> str:
     return f"[{mins:02d}:{secs:04.1f}]"
 
 
+def _format_word_lines(words: List[TranscriptWord], origin: float, per_line: int = 6) -> str:
+    """Transcript as short timed lines, broken at pauses."""
+    lines: List[str] = []
+    group: List[TranscriptWord] = []
+    for w in words:
+        if group and (len(group) >= per_line or w.start - group[-1].end > 0.6):
+            lines.append(f"{_format_rel_ts(group[0].start - origin)} {' '.join(x.word for x in group)}")
+            group = []
+        group.append(w)
+    if group:
+        lines.append(f"{_format_rel_ts(group[0].start - origin)} {' '.join(x.word for x in group)}")
+    return "\n".join(lines)
+
+
+PHRASE_GAP_SEC = 0.35
+
+
+def _is_phrase_break(prev: TranscriptWord, nxt: TranscriptWord) -> bool:
+    return nxt.start - prev.end >= PHRASE_GAP_SEC or prev.word.rstrip("\"')").endswith((".", "?", "!"))
+
+
 def snap_trim_to_words(
     words: List[TranscriptWord],
     abs_start: float,
@@ -271,30 +412,39 @@ def snap_trim_to_words(
     min_dur: float = 14.0,
     max_dur: float = 45.0,
 ) -> Tuple[float, float]:
-    """Snap trim boundaries to nearby Whisper word edges to prevent mid-word cuts."""
+    """Move the cut points to the nearest sentence or pause, so clips don't start or stop mid-phrase."""
     new_start = abs_start
     new_end = abs_end
 
     if words:
-        # Snap start: first check if abs_start falls mid-word, else nearest word start within 1.5s
-        containing_start = [w for w in words if w.start <= abs_start <= w.end]
-        if containing_start:
-            new_start = max(0.0, containing_start[0].start - 0.25)
-        else:
-            nearby_start = [w for w in words if abs(w.start - abs_start) <= 1.5]
-            if nearby_start:
-                closest = min(nearby_start, key=lambda w: abs(w.start - abs_start))
-                new_start = max(0.0, closest.start - 0.25)
+        last = len(words) - 1
+        starts = [i for i in range(len(words)) if i == 0 or _is_phrase_break(words[i - 1], words[i])]
+        ends = [i for i in range(len(words)) if i == last or _is_phrase_break(words[i], words[i + 1])]
 
-        # Snap end: first check if abs_end falls mid-word, else nearest word end within 1.5s
-        containing_end = [w for w in words if w.start <= abs_end <= w.end]
-        if containing_end:
-            new_end = containing_end[-1].end + 0.45
-        else:
-            nearby_end = [w for w in words if abs(w.end - abs_end) <= 1.5]
-            if nearby_end:
-                closest = min(nearby_end, key=lambda w: abs(w.end - abs_end))
-                new_end = closest.end + 0.45
+        # Reach further back for a start and further on for an end: a little extra beats a cut-off line
+        near = [i for i in starts if abs_start - 2.5 <= words[i].start <= abs_start + 0.6]
+        if not near:
+            near = [
+                i for i, w in enumerate(words)
+                if w.start <= abs_start <= w.end or abs(w.start - abs_start) <= 1.5
+            ]
+        if near:
+            i = min(near, key=lambda i: abs(words[i].start - abs_start))
+            new_start = max(0.0, words[i].start - 0.25)
+            if i > 0:
+                new_start = min(words[i].start, max(new_start, words[i - 1].end))
+
+        near = [i for i in ends if abs_end - 0.6 <= words[i].end <= abs_end + 2.5]
+        if not near:
+            near = [
+                i for i, w in enumerate(words)
+                if w.start <= abs_end <= w.end or abs(w.end - abs_end) <= 1.5
+            ]
+        if near:
+            i = min(near, key=lambda i: abs(words[i].end - abs_end))
+            new_end = words[i].end + 0.45
+            if i < last:
+                new_end = max(words[i].end, min(new_end, words[i + 1].start))
 
     if new_end - new_start < min_dur:
         new_end = new_start + min_dur
@@ -304,12 +454,70 @@ def snap_trim_to_words(
     return new_start, new_end
 
 
+def _resolve_trim(
+    cand: CandidateWindow, item: _SingleClipEvalSchema, target_duration_range: str
+) -> Tuple[float, float]:
+    """Turn the judge's suggested cut into final times that keep the payoff and the asked-for length."""
+    window = cand.end_time - cand.start_time
+    min_d, max_d = _parse_duration_bounds(target_duration_range)
+    min_d = min(min_d, window)
+    start, end = item.trim_start_offset_sec, min(item.trim_end_offset_sec, window)
+    payoff = item.payoff_offset_sec if 0.0 < item.payoff_offset_sec <= window else None
+
+    if start >= window or end <= start + 5.0:
+        # Unusable cut: build one around the payoff, else around what flagged this moment
+        anchor = payoff
+        if anchor is None and cand.hype_moment:
+            anchor = cand.hype_moment.peak_time - cand.start_time
+        if anchor is None:
+            anchor = window * 0.7
+        start = max(0.0, anchor - min_d * 0.75)
+        end = min(window, anchor + max(4.0, min_d * 0.25))
+    if payoff is not None:
+        start = min(start, max(0.0, payoff - 2.0))
+        end = max(end, min(window, payoff + 1.5))
+
+    if end - start < min_d:
+        start = max(0.0, end - min_d)
+        end = min(window, start + min_d)
+    if end - start > max_d:
+        if payoff is not None:
+            end = max(start + max_d, min(end, payoff + 3.0))
+        start = max(start, end - max_d)
+
+    abs_start, abs_end = snap_trim_to_words(
+        cand.words,
+        cand.start_time + start,
+        cand.start_time + end,
+        min_dur=min_d,
+        max_dur=max_d + 4.0,
+    )
+    abs_start = max(cand.start_time, abs_start)
+    return abs_start, min(cand.end_time, max(abs_start + 1.0, abs_end))
+
+
+def _webcam_from_eval(item: _SingleClipEvalSchema) -> WebcamRegion:
+    """Gemini boxes are [ymin, xmin, ymax, xmax] on a 0-1000 grid."""
+    box = item.webcam_box_2d
+    if item.webcam_quadrant == WebcamQuadrant.NONE:
+        return WebcamRegion()
+    if len(box) == 4:
+        y1, x1, y2, x2 = (min(1000, max(0, v)) / 1000.0 for v in box)
+        w, h = x2 - x1, y2 - y1
+        if w * h > 0.4:
+            return WebcamRegion()  # the camera is the whole picture, so there is nothing to split
+        if w >= 0.05 and h >= 0.05:
+            return WebcamRegion(quadrant=item.webcam_quadrant, x=x1, y=y1, w=w, h=h)
+    return WebcamRegion(quadrant=item.webcam_quadrant)
+
+
 def _verify_single_candidate(
     cand: CandidateWindow,
     intent: str,
     model_name: str,
     api_key: str,
     target_duration_range: str = "30-60",
+    video_context: str = "",
 ) -> Optional[RankedClip]:
     """
     Evaluate a single candidate clip in isolation so Gemini can never mix up
@@ -329,33 +537,34 @@ def _verify_single_candidate(
             raise RuntimeError(f"Gemini File API failed processing {uploaded.name}")
 
         cand_dur = cand.end_time - cand.start_time
-        speech_ctx = (cand.transcript_text or "").strip()[:500] or "(no speech detected)"
         if cand.words:
-            word_lines = "\n".join(
-                f"{_format_rel_ts(w.start - cand.start_time)} {w.word}" for w in cand.words
+            speech_ctx = (
+                "Speech, with times relative to the start of this clip (automatic, names may be misspelled):\n"
+                + _format_word_lines(cand.words, cand.start_time)
             )
-            word_ctx = f"\n- Word timestamps (relative):\n{word_lines}"
         else:
-            word_ctx = ""
+            text = (cand.transcript_text or "").strip()[:1500]
+            speech_ctx = f'Speech transcript: "{text}"' if text else "Speech transcript: (no speech detected)"
 
-        prompt = f"""You are a ruthless TikTok/Shorts clip judge evaluating THIS SINGLE video clip.
-
-USER INTENT:
+        prompt = f"""You are a ruthless TikTok/Shorts editor judging THIS SINGLE stretch of video.
+{video_context}
+WHAT WE WANT:
 {intent}
 
-CLIP CONTEXT:
+CONTEXT:
 - Duration: {cand_dur:.1f}s
-- Detection signal: {cand.reason or 'hype spike'}
-- Speech transcript: "{speech_ctx}"{word_ctx}
+- Why it was flagged: {cand.reason or 'viewers reacted here'}
+- {speech_ctx}
 
-TASK:
-Watch and listen to this clip carefully.
-1. Reject if the excitement is off-screen, context-dependent, boring, or misses the user's intent (`standalone_approved=false`).
-2. Provide `trim_start_offset_sec` and `trim_end_offset_sec` (0 to {cand_dur:.1f}s) for a tight {target_duration_range}s vertical clip starting right on the hook, aligned to the word timestamps above so no words are cut mid-syllable.
-3. Set `is_passive_react=true` if the clip is mostly unedited third-party video/TV without active streamer commentary or laughter (unless the user prompt asks for reacts/videos), and estimate `streamer_active_ratio` (0.0 to 1.0).
-4. Set `wide_action=true` if full-room physical action needs the whole 16:9 width preserved.
-5. Identify where the streamer's webcam is located (`webcam_quadrant` + normalized 0..1 `webcam_x`, `webcam_y`, `webcam_w`, `webcam_h` if visible, else `none`).
-6. Provide a punchy 3-6 word `hook_caption` and concrete `proof_of_humor` / `hook_strength` that strictly describe ONLY what happens in this video.
+Watch and listen to all of it, then:
+1. SCORE against every clip on the internet, not just this stream. 9-10: people would send it to a friend. 7-8: clearly worth posting. 5-6: watchable but forgettable. 0-4: filler. Most stretches are below 7.
+   intent_match_score is only about how well it fits WHAT WE WANT.
+2. standalone_approved=false if a stranger would be lost, the exciting part is off screen or never arrives, or it is filler: thanking subs or donations, sponsor reads, menus, waiting, or small talk.
+3. CUT it to {target_duration_range}s. payoff_offset_sec is when the punchline, play or key line lands. trim_start_offset_sec is the latest point where the setup still makes sense: the first second must already be interesting, so skip dead air and never start mid-sentence. trim_end_offset_sec is right after the reaction to the payoff, on a finished sentence. All are 0 to {cand_dur:.1f}, in seconds.
+4. is_passive_react=true if it is mostly someone else's video or TV with little from the streamer. Estimate streamer_active_ratio (0.0 to 1.0).
+5. wide_action=true if cropping to a vertical strip would cut off what matters.
+6. WEBCAM: only when a small camera inset sits on top of a game or screen, give its webcam_quadrant and webcam_box_2d as [ymin, xmin, ymax, xmax] on a 0-1000 grid, tight to the inset. If the camera fills the picture or there is none, use none.
+7. hook_caption: 3 to 6 punchy words that make someone stop scrolling, without giving away the payoff. proof_of_humor: one plain sentence on what happens and why it works. Describe only what is in this video.
 """
 
         config_kwargs = {
@@ -374,21 +583,7 @@ Watch and listen to this clip carefully.
         )
         item = _SingleClipEvalSchema.model_validate_json(response.text)
 
-        if item.trim_end_offset_sec <= item.trim_start_offset_sec + 8.0:
-            t_start = 0.0
-            t_end = min(cand_dur, 28.0)
-        else:
-            t_start = max(0.0, min(item.trim_start_offset_sec, max(0.0, cand_dur - 12.0)))
-            t_end = min(cand_dur, max(t_start + 14.0, item.trim_end_offset_sec))
-
-        abs_start = cand.start_time + t_start
-        abs_end = cand.start_time + t_end
-        min_d, max_d = _parse_duration_bounds(target_duration_range)
-        abs_start, abs_end = snap_trim_to_words(
-            cand.words, abs_start, abs_end, min_dur=min_d, max_dur=max_d
-        )
-        abs_start = max(cand.start_time, abs_start)
-        abs_end = min(cand.end_time, max(abs_start + 1.0, abs_end))
+        abs_start, abs_end = _resolve_trim(cand, item, target_duration_range)
         clip_words = [
             w for w in cand.words if abs_start - 0.1 <= w.start <= abs_end + 0.1
         ]
@@ -414,13 +609,7 @@ Watch and listen to this clip carefully.
             proof_of_humor=item.proof_of_humor,
             hook_strength=item.hook_strength,
             shareability_reason=item.shareability_reason,
-            webcam=WebcamRegion(
-                quadrant=item.webcam_quadrant,
-                x=item.webcam_x,
-                y=item.webcam_y,
-                w=item.webcam_w,
-                h=item.webcam_h,
-            ),
+            webcam=_webcam_from_eval(item),
             words=clip_words,
         )
     finally:
@@ -437,10 +626,13 @@ def verify_and_rank_clips(
     custom_prompt: str = "",
     ai_mode: AIMode = AIMode.STANDARD,
     target_duration_range: str = "30-60",
+    max_clips: int = 3,
+    video_context: str = "",
 ) -> List[RankedClip]:
     """
     Stage 3: Evaluate each 360p proxy clip in isolated parallel calls so
     candidate_id, transcript, and visual/audio evaluation stay 100% synced.
+    The finalists then get a second look, and their final cut, from the stronger model.
     """
     if not candidates:
         return []
@@ -449,64 +641,54 @@ def verify_and_rank_clips(
     if not settings.GEMINI_API_KEY:
         raise ValueError("GEMINI_API_KEY is not configured")
 
-    from concurrent.futures import ThreadPoolExecutor
-
     intent = build_intent_prompt(preset, custom_prompt)
     model_name = (
         settings.GEMINI_PRO_MODEL if ai_mode == AIMode.PRO else settings.GEMINI_STANDARD_MODEL
     )
 
-    ranked: List[RankedClip] = []
-    with ThreadPoolExecutor(max_workers=min(4, len(candidates))) as pool:
-        results = list(
-            pool.map(
-                lambda c: _verify_single_candidate(
+    def _judge(cands: List[CandidateWindow], model: str) -> Tuple[List[RankedClip], List[Exception]]:
+        def _one(c: CandidateWindow):
+            try:
+                return _verify_single_candidate(
                     c,
                     intent=intent,
-                    model_name=model_name,
+                    model_name=model,
                     api_key=settings.GEMINI_API_KEY,
                     target_duration_range=target_duration_range,
-                ),
-                candidates,
-            )
+                    video_context=video_context,
+                )
+            except Exception as exc:
+                logger.warning("Judging candidate %d with %s failed: %s", c.candidate_id, model, exc)
+                return exc
+
+        with ThreadPoolExecutor(max_workers=min(5, len(cands))) as pool:
+            out = list(pool.map(_one, cands))
+        return (
+            [r for r in out if isinstance(r, RankedClip)],
+            [r for r in out if isinstance(r, Exception)],
         )
-    for res in results:
-        if res is not None:
-            ranked.append(res)
+
+    ranked, errors = _judge(candidates, model_name)
+    if errors and not ranked:
+        raise errors[0]
 
     pro_model = getattr(settings, "GEMINI_PRO_MODEL", None)
     if ai_mode == AIMode.STANDARD and pro_model and pro_model != model_name:
-        borderline = sorted(
-            [r for r in ranked if 5.5 <= r.overall_score < 7.5 and not r.is_passive_react],
-            key=lambda r: r.overall_score,
-            reverse=True,
-        )[:2]
-        if borderline:
-            cand_by_id = {c.candidate_id: c for c in candidates}
-            esc_cands = [
-                cand_by_id[r.candidate_id] for r in borderline if r.candidate_id in cand_by_id
-            ]
-            if esc_cands:
-                with ThreadPoolExecutor(max_workers=len(esc_cands)) as pool:
-                    esc_results = list(
-                        pool.map(
-                            lambda c: _verify_single_candidate(
-                                c,
-                                intent=intent,
-                                model_name=pro_model,
-                                api_key=settings.GEMINI_API_KEY,
-                            ),
-                            esc_cands,
-                        )
-                    )
-                replaced = {r.candidate_id: r for r in esc_results if r is not None}
-                ranked = [replaced.get(r.candidate_id, r) for r in ranked]
+        custom = is_custom_search(custom_prompt)
+        contenders = [
+            r for r in ranked
+            if (r.intent_match_score >= 5.0 if custom else r.overall_score >= 5.5 and not r.is_passive_react)
+        ]
+        contenders.sort(key=lambda r: rank_score(r, custom_prompt), reverse=True)
+        cand_by_id = {c.candidate_id: c for c in candidates}
+        finalists = [cand_by_id[r.candidate_id] for r in contenders[: min(4, max_clips + 1)]]
+        if finalists:
+            second_look, _ = _judge(finalists, pro_model)
+            replaced = {r.candidate_id: r for r in second_look}
+            ranked = [replaced.get(r.candidate_id, r) for r in ranked]
 
     ranked.sort(
-        key=lambda c: (
-            1 if c.standalone_approved else 0,
-            c.overall_score * 0.6 + c.intent_match_score * 0.4,
-        ),
+        key=lambda c: (1 if c.standalone_approved else 0, rank_score(c, custom_prompt)),
         reverse=True,
     )
     for idx, clip in enumerate(ranked, 1):

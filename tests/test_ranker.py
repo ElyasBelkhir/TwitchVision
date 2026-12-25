@@ -2,9 +2,21 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from core.models import AIMode, CandidateWindow, PromptPreset, TranscriptWord
+from core.models import (
+    AIMode,
+    CandidateWindow,
+    PromptPreset,
+    TranscriptSegment,
+    TranscriptWord,
+    WebcamQuadrant,
+)
 from core.ranker import (
     _generate_with_fallback,
+    _resolve_trim,
+    _SingleClipEvalSchema,
+    _webcam_from_eval,
+    discover_candidates_from_map,
+    peak_window,
     snap_trim_to_words,
     triage_candidates_by_transcript,
     verify_and_rank_clips,
@@ -69,7 +81,8 @@ def test_verify_and_rank_binds_candidate_ids_and_cleans_up_files(tmp_path):
     assert by_cid[10].hook_caption == "Violin broke"
     assert by_cid[25].hook_caption == "Chair crashed"
     assert ranked[0].candidate_id == 25  # higher score ranked first
-    assert len(deleted_names) == 2
+    # first pass for both, then a second look at both finalists
+    assert len(deleted_names) == 4
 
 
 def test_verify_cleans_up_gemini_file_even_on_error(tmp_path):
@@ -209,7 +222,7 @@ def test_verify_populates_react_wide_fields_and_word_timestamps(tmp_path):
     assert ranked[0].wide_action is True
 
 
-def test_verify_escalates_borderline_clips_in_standard_mode(tmp_path):
+def test_verify_gives_finalists_a_second_look_in_standard_mode(tmp_path):
     cands = []
     for cid, txt in [(1, "border1"), (2, "border2"), (3, "border3"), (4, "passive")]:
         p = tmp_path / f"proxy_{cid}.mp4"
@@ -266,8 +279,91 @@ def test_verify_escalates_borderline_clips_in_standard_mode(tmp_path):
         ranked = verify_and_rank_clips(cands, preset=PromptPreset.FUNNIEST, ai_mode=AIMode.STANDARD)
 
     pro_calls = [p for m, p in model_calls if m == "gemini-3.5-flash"]
-    assert len(pro_calls) == 2
+    assert len(pro_calls) == 3
     assert all('"passive"' not in p for p in pro_calls)
-    assert any('"border2"' in p for p in pro_calls)
-    assert any('"border3"' in p for p in pro_calls)
+    for name in ("border1", "border2", "border3"):
+        assert any(f'"{name}"' in p for p in pro_calls)
     assert len(ranked) == 4
+
+
+def _eval(**kwargs):
+    base = dict(
+        overall_score=8, confidence=90, intent_match_score=8, visual_score=8, audio_score=8,
+        virality_score=8, standalone_approved=True, trim_start_offset_sec=0, trim_end_offset_sec=0,
+    )
+    return _SingleClipEvalSchema(**{**base, **kwargs})
+
+
+def _words(*spans):
+    return [TranscriptWord(word=w, start=a, end=b) for w, a, b in spans]
+
+
+def test_peak_window_leaves_room_for_setup():
+    assert peak_window(100.0, 600.0, "30-60") == (55.0, 118.0)
+    assert peak_window(10.0, 600.0, "15-30") == (0.0, 22.0)
+    # A replay peak has no chat lag, so it sits in the middle
+    assert peak_window(100.0, 600.0, "30-60", is_replay_peak=True) == (68.5, 131.5)
+
+
+def test_trim_keeps_the_payoff_and_the_asked_for_length():
+    cand = CandidateWindow(candidate_id=1, start_time=1000.0, end_time=1063.0)
+    # Judge cut off before the payoff: the cut is stretched to include it
+    start, end = _resolve_trim(
+        cand, _eval(trim_start_offset_sec=5, trim_end_offset_sec=35, payoff_offset_sec=45), "30-60"
+    )
+    assert start <= 1005.0 and end >= 1046.5
+    # Too short for 30-60s: more setup is added
+    start, end = _resolve_trim(
+        cand, _eval(trim_start_offset_sec=30, trim_end_offset_sec=40, payoff_offset_sec=36), "30-60"
+    )
+    assert end - start >= 24.0 and end >= 1037.5
+    # Unusable cut: built around the payoff, not the start of the window
+    start, end = _resolve_trim(cand, _eval(payoff_offset_sec=50), "15-30")
+    assert start > 1030.0 and end >= 1051.5
+
+
+def test_snap_starts_and_ends_on_sentences():
+    words = _words(
+        ("Okay.", 10.0, 10.4), ("so", 10.5, 10.7), ("watch", 10.8, 11.1), ("this", 11.2, 11.5),
+        ("no", 30.0, 30.2), ("way", 30.3, 30.6), ("bro.", 30.7, 31.0), ("anyway", 31.1, 31.6),
+    )
+    start, end = snap_trim_to_words(words, abs_start=11.0, abs_end=30.25)
+    assert start == 10.4  # start of the sentence, not mid-phrase
+    assert end == 31.1  # finishes the sentence without running into the next word
+
+
+def test_webcam_box_is_converted_from_gemini_grid():
+    cam = _webcam_from_eval(_eval(webcam_quadrant="top_left", webcam_box_2d=[0, 20, 300, 260]))
+    assert (cam.x, cam.y, round(cam.w, 2), cam.h) == (0.02, 0.0, 0.24, 0.3)
+    full = _webcam_from_eval(_eval(webcam_quadrant="center_cam", webcam_box_2d=[0, 0, 1000, 1000]))
+    assert full.quadrant == WebcamQuadrant.NONE
+
+
+def test_discovery_reads_the_whole_video_and_drops_repeats():
+    segments = [
+        TranscriptSegment(start=float(t), end=t + 5.0, text=f"line {t}") for t in range(0, 9000, 30)
+    ]
+    prompts = []
+
+    def fake_generate(model, contents, config):
+        prompts.append(contents)
+        start = float(contents.split("from ")[1].split("s to")[0])
+        item = (
+            f'{{"start_time": {start + 100}, "end_time": {start + 140}, "payoff_time": {start + 130}, '
+            f'"match_score": 8, "reason": "r"}}'
+        )
+        return SimpleNamespace(text=f'{{"candidates": [{item}, {item}]}}')
+
+    client = MagicMock()
+    client.models.generate_content.side_effect = fake_generate
+    with patch("core.ranker.get_settings", return_value=SimpleNamespace(
+        GEMINI_API_KEY="k", GEMINI_STANDARD_MODEL="m"
+    )), patch("core.ranker.genai.Client", return_value=client):
+        windows = discover_candidates_from_map(
+            segments, [], 9000.0, PromptPreset.CUSTOM, "when he talks about chess", max_candidates=16
+        )
+
+    assert len(prompts) == 4
+    assert any("line 8970" in p for p in prompts)
+    assert all("when he talks about chess" in p for p in prompts)
+    assert len(windows) == 4  # the repeated proposal in each slice is dropped

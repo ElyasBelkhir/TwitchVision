@@ -317,7 +317,7 @@ export default function CreatePage() {
                           <Wand2 className="pointer-events-none absolute left-3 top-3 h-3.5 w-3.5 text-hype" />
                           <input
                             type="text"
-                            placeholder='e.g. "Find moments where he talks about Valorant tournaments or laughs uncontrollably"'
+                            placeholder="Or describe a moment, like: he rages at chat"
                             value={customPrompt}
                             onChange={(e) => setCustomPrompt(e.target.value)}
                             className="h-10 w-full rounded-[10px] border border-border-strong bg-surface-sunken pl-9 pr-3 text-xs text-text-primary placeholder-text-muted focus:border-hype focus:outline-none"
