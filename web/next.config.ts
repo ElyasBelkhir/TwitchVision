@@ -4,9 +4,9 @@ const nextConfig: NextConfig = {
   images: {
     unoptimized: true,
   },
-  // Pages that needed an account. Old links and bookmarks go to Create.
+  // The site opens straight on Create. Pages that were removed go there too.
   async redirects() {
-    return ["/signin", "/watchlist", "/billing"].map((source) => ({
+    return ["/", "/sample", "/signin", "/watchlist", "/billing"].map((source) => ({
       source,
       destination: "/app",
       permanent: false,
