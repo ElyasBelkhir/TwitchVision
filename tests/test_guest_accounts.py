@@ -50,11 +50,23 @@ async def test_guest_runs_are_free_and_unlimited_by_default(test_client):  # noq
 async def test_guest_length_limit_uses_real_duration(test_client, monkeypatch):  # noqa: F811
     client, _ = test_client
     guest = await _guest(client)
-    _set_vod(monkeypatch, duration=5 * 3600.0)
+    # Suggested streams often run 5 to 14 hours
+    _set_vod(monkeypatch, duration=14 * 3600.0)
+    assert (await _run(client, guest, 1000000002)).status_code == 201
+    # A custom search transcribes the whole video, so it has a lower limit
+    resp = await _run(client, guest, 1000000003, custom_prompt="rage", vod_duration_seconds=60)
+    assert resp.status_code == 403
+    assert "4 hours" in resp.json()["detail"]
+    short_window = await _run(
+        client, guest, 1000000003, custom_prompt="rage", lookback_minutes=30
+    )
+    assert short_window.status_code == 201
+
+    _set_vod(monkeypatch, duration=25 * 3600.0)
     resp = await _run(client, guest, 1000000000, vod_duration_seconds=60)
     assert resp.status_code == 403
     # A long live stream only scans the last 30 minutes, so it is allowed
-    _set_vod(monkeypatch, duration=5 * 3600.0, is_live=True)
+    _set_vod(monkeypatch, duration=25 * 3600.0, is_live=True)
     assert (await _run(client, guest, 1000000001)).status_code == 201
 
 

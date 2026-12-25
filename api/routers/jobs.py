@@ -22,6 +22,7 @@ from api.db import get_db
 from api.models_db import Clip, GuestSession, Job, JobStatus, SubscriptionTier, User, VodCache
 from api.routers.auth import get_current_user
 from api.services.credits import (
+    GUEST_MAX_CUSTOM_SEARCH_HOURS,
     InsufficientCreditsError,
     TierLimitExceededError,
     estimate_job_credits,
@@ -148,6 +149,13 @@ async def create_job(
         if body.lookback_minutes
         else body.vod_duration_seconds
     )
+
+    is_custom_search = body.scan_mode == ScanMode.DEEP_FREEFORM or bool(body.custom_prompt.strip())
+    if is_guest and is_custom_search and est_duration > GUEST_MAX_CUSTOM_SEARCH_HOURS * 3600 + 60:
+        raise HTTPException(
+            status_code=403,
+            detail="Custom searches work on videos up to 4 hours. Clear the search, or pick a shorter time window.",
+        )
 
     try:
         validate_tier_limits(
