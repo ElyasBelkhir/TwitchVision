@@ -258,6 +258,29 @@ test("Create: an error keeps the link and explains what happened", async ({ page
   await expect(page.getByLabel("Video link")).toHaveValue("https://www.twitch.tv/videos/1");
 });
 
+test("Sign in: the emailed link signs in once and lands on My clips", async ({ page }) => {
+  await setupApiMocks(page);
+  let verified = 0;
+  await page.route("**/v1/auth/login", (r) => r.fulfill({ status: 202, json: { sent: true } }));
+  await page.route("**/v1/auth/login/verify", (r) => {
+    verified += 1;
+    expect(r.request().postDataJSON()).toEqual({ token: "abc" });
+    return r.fulfill({ json: { ...MOCK_USER, access_token: "account-token" } });
+  });
+
+  await page.goto("/signin");
+  await page.getByPlaceholder("you@example.com").fill("me@example.com");
+  await page.getByRole("button", { name: "Email me a sign-in link" }).click();
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("tv_token"))).toBeNull();
+
+  await page.goto("/clips");
+  await page.goto("/signin#token=abc");
+  await expect(page).toHaveURL(/\/clips$/);
+  expect(await page.evaluate(() => localStorage.getItem("tv_token"))).toBe("account-token");
+  expect(verified).toBe(1);
+});
+
 test("Create: pick a stream, and find saved searches and the timeline under Options", async ({
   page,
 }) => {

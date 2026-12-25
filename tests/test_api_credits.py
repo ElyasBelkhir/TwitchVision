@@ -32,13 +32,22 @@ async def test_client(tmp_path):
     await engine.dispose()
 
 
+async def sign_in(client, monkeypatch, email, headers=None):
+    """Request a link, then open it, as a person would from their inbox."""
+    links = []
+    monkeypatch.setattr("api.routers.auth.send_sign_in_email", lambda _to, link: links.append(link))
+    assert (await client.post("/v1/auth/login", json={"email": email})).status_code == 202
+    token = links[0].split("#token=")[1]
+    return await client.post("/v1/auth/login/verify", json={"token": token}, headers=headers)
+
+
 @pytest.mark.asyncio
 async def test_auth_starter_credits_and_job_reservation(test_client, monkeypatch):
     monkeypatch.setattr("api.routers.jobs._dispatch_worker", lambda _job_id: None)
     client, session_factory = test_client
 
     # 1. Signup grants 10 starter credits
-    resp = await client.post("/v1/auth/login", json={"email": "creator@example.com"})
+    resp = await sign_in(client, monkeypatch, "creator@example.com")
     assert resp.status_code == 200
     data = resp.json()
     assert data["credit_balance"] == 10
@@ -199,7 +208,7 @@ async def test_guest_preview_rate_limit_gating_and_claim(test_client, monkeypatc
     assert clips_guest[3]["video_url"] is None
 
     # 4. Sign in and claim the guest job -> all 5 clips unlocked, no second charge
-    auth_resp = await client.post("/v1/auth/login", json={"email": "guest-claimer@example.com"})
+    auth_resp = await sign_in(client, monkeypatch, "guest-claimer@example.com")
     assert auth_resp.status_code == 200
     user_token = auth_resp.json()["access_token"]
     claim_resp = await client.post(

@@ -85,10 +85,6 @@ export default function WatchlistPage() {
           <AuthGate
             title="Sign in to add a channel"
             description="Automatic clips run while you're away, so they need an account. Making clips from a link doesn't."
-            onSuccess={(u) => {
-              setUser(u);
-              fetchWatchlist().then(setItems).catch(() => {});
-            }}
           />
         ) : (
           <>

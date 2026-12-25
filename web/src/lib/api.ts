@@ -193,10 +193,19 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   return res.json();
 }
 
-export async function loginByEmail(email: string) {
-  const data = await apiFetch<UserProfile & { access_token: string }>("/v1/auth/login", {
+/** Emails a one-time sign-in link. */
+export async function requestSignInLink(email: string) {
+  return apiFetch<{ sent: boolean }>("/v1/auth/login", {
     method: "POST",
     body: JSON.stringify({ email }),
+  });
+}
+
+/** Signs in with the token from the emailed link; the current guest's clips come along. */
+export async function verifySignInLink(token: string) {
+  const data = await apiFetch<UserProfile & { access_token: string }>("/v1/auth/login/verify", {
+    method: "POST",
+    body: JSON.stringify({ token }),
   });
   setStoredToken(data.access_token);
   return data;

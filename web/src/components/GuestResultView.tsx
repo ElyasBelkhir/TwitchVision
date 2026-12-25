@@ -4,16 +4,12 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, BarChart2, Lock, Play } from "lucide-react";
 import {
-  claimGuestJob,
   GuestJobResultResponse,
-  loginByEmail,
 } from "@/lib/api";
 
 interface GuestResultViewProps {
   data: GuestJobResultResponse;
   isSample?: boolean;
-  guestToken?: string | null;
-  onClaimed?: () => void;
 }
 
 function fmtHMS(sec: number): string {
@@ -27,12 +23,7 @@ function fmtHMS(sec: number): string {
 export function GuestResultView({
   data,
   isSample = false,
-  guestToken,
-  onClaimed,
 }: GuestResultViewProps) {
-  const [email, setEmail] = useState("");
-  const [signingIn, setSigningIn] = useState(false);
-  const [authError, setAuthError] = useState("");
   const [playingId, setPlayingId] = useState<string | null>(null);
 
   const safeDur = Math.max(data.duration_seconds || 1, 1);
@@ -65,22 +56,6 @@ export function GuestResultView({
   }, [data.hype_moments, data.clips, safeDur]);
 
   const totalCount = data.clips.length || data.hype_moments.length;
-
-  async function handleEmailSignIn(e: React.FormEvent) {
-    e.preventDefault();
-    if (!email.trim()) return;
-    setSigningIn(true);
-    setAuthError("");
-    try {
-      await loginByEmail(email.trim());
-      await claimGuestJob(data.id, guestToken);
-      onClaimed?.();
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : "Sign in failed");
-    } finally {
-      setSigningIn(false);
-    }
-  }
 
   return (
     <div className="min-h-screen bg-bg text-text">
@@ -314,32 +289,15 @@ export function GuestResultView({
                   Sign in to unlock all {totalCount} clips, captions and vertical exports. You get 10 free credits, no card needed.
                 </p>
 
-                <form onSubmit={handleEmailSignIn} className="mt-5 space-y-3">
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-text-secondary">
-                      Email
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      placeholder="you@example.com"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      className="h-11 w-full rounded-[10px] border border-border-strong bg-surface-sunken px-3.5 text-sm text-text placeholder-text-muted focus:border-accent focus:outline-none"
-                    />
-                  </div>
-                  {authError && <p className="text-xs text-red-400">{authError}</p>}
-                  <button
-                    type="submit"
-                    disabled={signingIn}
-                    className="h-11 w-full rounded-[10px] bg-accent text-sm font-semibold text-bg transition hover:bg-accent-hover disabled:opacity-50"
-                  >
-                    {signingIn ? "Signing in..." : "Continue with email"}
-                  </button>
-                </form>
+                <Link
+                  href="/signin"
+                  className="mt-5 inline-flex h-11 w-full items-center justify-center rounded-[10px] bg-accent text-sm font-semibold text-bg transition hover:bg-accent-hover"
+                >
+                  Sign in
+                </Link>
 
                 <p className="mt-4 text-[11px] leading-relaxed text-text-muted">
-                  Your analysis is saved for 24 hours and attached to your account when you sign in.
+                  After you sign in, open this page again in this browser to unlock the rest.
                 </p>
               </div>
             )}

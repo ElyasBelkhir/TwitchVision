@@ -1,10 +1,13 @@
 """
 Authentication Router:
 - JWT token creation & current-user dependency
-- Email/dev signup with idempotent 10-credit Starter grant
+- Email sign-in links, with an idempotent 10-credit Starter grant
 - Twitch OAuth callback exchange
 """
+import asyncio
 import hashlib
+import logging
+import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -14,20 +17,37 @@ import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, EmailStr
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db import get_db
-from api.models_db import Clip, GuestSession, Job, LedgerEntryType, SubscriptionTier, User
+from api.models_db import (
+    Clip,
+    GuestSession,
+    Job,
+    LedgerEntryType,
+    SignInLink,
+    SubscriptionTier,
+    User,
+)
 from api.services.credits import grant_credits
+from api.services.email import send_sign_in_email
 from core.config import get_settings, is_admin_email
 
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
 security = HTTPBearer(auto_error=False)
+logger = logging.getLogger(__name__)
+
+SIGN_IN_LINK_TTL = timedelta(minutes=15)
+MAX_LINKS_PER_HOUR = 5
 
 
-class DevLoginRequest(BaseModel):
+class LoginRequest(BaseModel):
     email: EmailStr
+
+
+class VerifyLinkRequest(BaseModel):
+    token: str
 
 
 class TwitchCallbackRequest(BaseModel):
@@ -120,7 +140,7 @@ async def _get_or_create_user(
     twitch_user_id: Optional[str] = None,
     twitch_login: Optional[str] = None,
 ) -> User:
-    res = await db.execute(select(User).where(User.email == email))
+    res = await db.execute(select(User).where(func.lower(User.email) == email.lower()).limit(1))
     user = res.scalar_one_or_none()
     if not user:
         admin = is_admin_email(email)
@@ -176,14 +196,67 @@ async def start_guest_session(request: Request, db: AsyncSession = Depends(get_d
     )
 
 
-@router.post("/login", response_model=AuthResponse)
-async def login_or_register(
-    body: DevLoginRequest,
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+@router.post("/login", status_code=202)
+async def send_sign_in_link(body: LoginRequest, db: AsyncSession = Depends(get_db)):
+    """Email a one-time sign-in link. No account is created until the link is opened."""
+    email = body.email.strip().lower()
+    now = datetime.now(timezone.utc)
+    recent = await db.scalar(
+        select(func.count(SignInLink.token_hash)).where(
+            SignInLink.email == email, SignInLink.created_at >= now - timedelta(hours=1)
+        )
+    )
+    if recent >= MAX_LINKS_PER_HOUR:
+        raise HTTPException(
+            status_code=429, detail="Too many sign-in emails. Check your inbox or try again later."
+        )
+
+    token = secrets.token_urlsafe(32)
+    db.add(
+        SignInLink(token_hash=_hash_token(token), email=email, expires_at=now + SIGN_IN_LINK_TTL)
+    )
+    await db.commit()
+    # In the fragment, so the token never reaches server logs
+    link = f"{get_settings().FRONTEND_URL.rstrip('/')}/signin#token={token}"
+    try:
+        await asyncio.to_thread(send_sign_in_email, email, link)
+    except Exception as err:
+        logger.error("Could not send sign-in email: %s", err)
+        raise HTTPException(
+            status_code=503, detail="We can't send sign-in emails right now. Try again later."
+        ) from err
+    return {"sent": True}
+
+
+@router.post("/login/verify", response_model=AuthResponse)
+async def verify_sign_in_link(
+    body: VerifyLinkRequest,
     creds: Optional[HTTPAuthorizationCredentials] = Depends(security),
     db: AsyncSession = Depends(get_db),
 ):
-    """Sign in or register by email (grants 10 starter credits on first signup)."""
-    user = await _get_or_create_user(db, email=body.email)
+    """Trade a sign-in link for a session (grants 10 starter credits on first sign-in)."""
+    # One conditional UPDATE, so two requests can't both use the link
+    email = await db.scalar(
+        update(SignInLink)
+        .where(
+            SignInLink.token_hash == _hash_token(body.token),
+            SignInLink.used.is_(False),
+            SignInLink.expires_at > datetime.now(timezone.utc),
+        )
+        .values(used=True)
+        .returning(SignInLink.email)
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+    if not email:
+        raise HTTPException(
+            status_code=400, detail="This sign-in link has expired or was already used."
+        )
+    user = await _get_or_create_user(db, email=email)
     await _move_guest_work(db, creds, user)
     return AuthResponse(
         access_token=create_access_token(user.id),
