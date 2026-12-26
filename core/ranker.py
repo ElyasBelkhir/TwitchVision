@@ -589,7 +589,20 @@ It is false for gameplay, websites and anything with a webcam inset.
             w for w in cand.words if abs_start - 0.1 <= w.start <= abs_end + 0.1
         ]
 
+        def _inside(t: Optional[float]) -> Optional[float]:
+            return t if t is not None and abs_start <= t <= abs_end else None
+
+        payoff = item.payoff_offset_sec
+        spike = cand.hype_moment
+        # A moment with no messages is a YouTube "most replayed" peak, not a chat spike
+        from_chat = bool(spike and spike.message_count)
+        chat_peak = _inside(spike.peak_time) if from_chat else None
+
         return RankedClip(
+            payoff_time=_inside(cand.start_time + payoff) if 0.0 < payoff <= cand_dur else None,
+            chat_peak_time=chat_peak,
+            replay_peak_time=_inside(spike.peak_time) if spike and not from_chat else None,
+            chat_emotes=spike.top_emotes[:3] if chat_peak is not None else [],
             candidate_id=cand.candidate_id,
             start_time=abs_start,
             end_time=abs_end,

@@ -24,7 +24,7 @@ async def send_discord_clip_webhook(
 
     title = hook_caption or (f"New Clip from {channel}" if channel else "New TwitchVision Clip")
     fields: list[dict[str, Any]] = [
-        {"name": "Viral Score", "value": f"{score:.1f}", "inline": True},
+        {"name": "Score", "value": f"{round(score * 10)}/100", "inline": True},
         {"name": "Video", "value": f"[Watch Clip]({video_url})", "inline": True},
     ]
     if channel:

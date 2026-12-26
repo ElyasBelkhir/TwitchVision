@@ -6,6 +6,7 @@ Stage 4: High-Quality Vertical 9:16 FFmpeg Renderer
 - Audio loudness normalization (loudnorm) + CRF 20 H.264 + JPEG thumbnail
 """
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -102,7 +103,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 karaoke_parts.append(f"{{\\k{gap_cs}}}")
             cursor = max(cursor, w.end)
             dur_cs = max(10, int(round((w.end - w.start) * 100)))
-            safe_word = w.word.replace("{", "").replace("}", "").upper()
+            # Caption text can be typed by the person, so drop anything ASS reads as a command
+            safe_word = re.sub(r"[{}\\\r\n]", "", w.word).upper()
             karaoke_parts.append(f"{{\\k{dur_cs}}}{safe_word}")
 
         line_text = " ".join(karaoke_parts).replace("} {", "}{")
