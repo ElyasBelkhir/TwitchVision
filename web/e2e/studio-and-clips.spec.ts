@@ -333,7 +333,76 @@ test("Clips: Visual Trim Studio modal loads context, toggles safe zone, and queu
 
   // Submit re-render
   await page.getByRole("button", { name: /Re-Render at 1080p/i }).click();
-  await expect(page.getByText(/Re-render queued on Modal/i)).toBeVisible();
+  await expect(page.getByText("Re-making your clip")).toBeVisible();
+});
+
+test("Clips: explains the score, marks the peak and sends corrected captions", async ({ page }) => {
+  await seedAuth(page);
+  await setupApiMocks(page);
+  const clip = {
+    ...MOCK_CLIPS[0],
+    scores: { visual: 8, audio: 9, shareability: 7 },
+    peak: { time: 430, chat_time: 432, emotes: ["KEKW"] },
+    captions: [
+      { word: "watch", start: 411, end: 411.4 },
+      { word: "dis", start: 411.5, end: 411.9 },
+    ],
+  };
+  await page.route("**/v1/clips", (r) => r.fulfill({ json: [clip] }));
+  await page.goto("/clips");
+
+  await expect(page.getByText("Good enough to send to a friend")).toBeVisible();
+  await expect(page.getByText("Chat spiked at 0:22 with KEKW.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Play the peak at 0:20" })).toBeVisible();
+
+  await page.getByTitle("Open Visual Trim Studio").click();
+  await page.locator('input[value="watch dis"]').fill("watch this");
+  const [req] = await Promise.all([
+    page.waitForRequest((r) => r.url().endsWith("/rerender")),
+    page.getByRole("button", { name: /Re-Render at 1080p/i }).click(),
+  ]);
+  expect(req.postDataJSON().captions.map((w: { word: string }) => w.word)).toEqual([
+    "watch",
+    "this",
+  ]);
+});
+
+test("Clips: a failed re-render can be tried again", async ({ page }) => {
+  await seedAuth(page);
+  await setupApiMocks(page);
+  const request = {
+    start_time: 412,
+    end_time: 438,
+    caption_style: "bold_yellow",
+    show_hook_banner: false,
+  };
+  const clip = {
+    ...MOCK_CLIPS[0],
+    render: { status: "failed", error: "The video couldn't be re-made.", request },
+  };
+  await page.route("**/v1/clips", (r) => r.fulfill({ json: [clip] }));
+  await page.goto("/clips");
+
+  await expect(page.getByText(/Your changes weren't applied/)).toBeVisible();
+  const [req] = await Promise.all([
+    page.waitForRequest((r) => r.url().endsWith("/rerender")),
+    page.getByRole("button", { name: "Try again" }).click(),
+  ]);
+  expect(req.postDataJSON()).toEqual(request);
+});
+
+test("A private link opens those clips and keeps this browser's own", async ({ page }) => {
+  await setupApiMocks(page);
+  await page.goto("/clips");
+  await page.evaluate(() => localStorage.setItem("tv_token", "mine"));
+  await page.goto("/open#key=theirs");
+  await expect(page).toHaveURL(/\/open$/);
+  await page.getByRole("button", { name: "Open clips" }).click();
+  await expect(page).toHaveURL(/\/clips$/);
+  const token = () => page.evaluate(() => localStorage.getItem("tv_token"));
+  expect(await token()).toBe("theirs");
+  await page.getByRole("button", { name: /Switch back/ }).click();
+  await expect.poll(token).toBe("mine");
 });
 
 test.describe("Posting from a phone", () => {

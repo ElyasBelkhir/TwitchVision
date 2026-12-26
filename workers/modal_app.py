@@ -48,6 +48,7 @@ async def _run_job_async(job_id: str) -> None:
     from api.models_db import WATERMARKED_TIERS, Clip, Job, JobStatus, User, VodCache
     from api.services.credits import estimate_job_credits, refund_credits
     from api.services.storage import R2Storage
+    from core.captions import caption_block
     from core.models import AIMode, PipelineProgress, PromptPreset, ScanMode, TranscriptSegment
     from core.pipeline import run_clipping_pipeline
 
@@ -226,6 +227,18 @@ async def _run_job_async(job_id: str) -> None:
                             "intent_match_score": item.clip.intent_match_score,
                             # Kept so a trim re-render can use the same facecam layout
                             "webcam": item.clip.webcam.model_dump(mode="json"),
+                            "peak": {
+                                "time": item.clip.payoff_time,
+                                "chat_time": item.clip.chat_peak_time,
+                                "replay_time": item.clip.replay_peak_time,
+                                "emotes": item.clip.chat_emotes,
+                            },
+                            # The words burned in, so they can be fixed later
+                            "captions": caption_block(
+                                item.clip.words, item.clip.start_time, item.clip.end_time
+                            )
+                            if item.clip.words
+                            else None,
                         },
                         hook_caption=item.clip.hook_caption,
                         proof_of_humor=item.clip.proof_of_humor,
@@ -293,6 +306,35 @@ def process_vod_job(job_id: str) -> None:
     asyncio.run(_run_job_async(job_id))
 
 
+async def _finish_rerender(
+    clip_id: str, render_id: str | None, changes: dict, signals_changes: dict, error: str | None
+) -> None:
+    """Record how a re-render ended, unless a newer one has replaced it."""
+    from sqlalchemy import select
+
+    from api.db import AsyncSessionLocal
+    from api.models_db import Clip
+
+    async with AsyncSessionLocal() as db:
+        res = await db.execute(select(Clip).where(Clip.id == clip_id))
+        clip_row = res.scalar_one_or_none()
+        if not clip_row:
+            return
+        signals = dict(clip_row.signals_json or {})
+        render = signals.get("render") or {}
+        if render_id and render.get("id") != render_id:
+            return
+        if error:
+            signals["render"] = {**render, "status": "failed", "error": error}
+        else:
+            signals.pop("render", None)
+            signals.update(signals_changes)
+            for field, value in changes.items():
+                setattr(clip_row, field, value)
+        clip_row.signals_json = signals
+        await db.commit()
+
+
 async def _run_rerender_async(
     clip_id: str,
     start_time: float,
@@ -301,6 +343,8 @@ async def _run_rerender_async(
     caption_style: str,
     show_hook_banner: bool,
     layout_mode: str = "cam_game",
+    captions: list | None = None,
+    render_id: str | None = None,
 ) -> None:
     import tempfile
 
@@ -309,6 +353,7 @@ async def _run_rerender_async(
     from api.db import AsyncSessionLocal
     from api.models_db import WATERMARKED_TIERS, Clip, Job, User
     from api.services.storage import R2Storage
+    from core.captions import merge_captions
     from core.ingest import (
         download_youtube_media,
         extract_audio_mp3,
@@ -317,7 +362,7 @@ async def _run_rerender_async(
     )
     from core.models import CaptionStyle, RankedClip, WebcamRegion
     from core.render import render_vertical_clip
-    from core.transcribe import transcribe_audio_file
+    from core.transcribe import TranscriptionQuotaError, transcribe_audio_file
 
     storage = R2Storage()
     async with AsyncSessionLocal() as db:
@@ -332,10 +377,13 @@ async def _run_rerender_async(
         if not job or not user:
             return
 
+    signals = dict(clip_row.signals_json or {})
+    style = CaptionStyle(caption_style)
+    try:
         meta = fetch_vod_metadata(job.vod_url)
         high_url = meta.hls_high_url or meta.hls_low_url
         if not high_url:
-            return
+            raise RuntimeError("No stream URL available")
 
         watermark = "TwitchVision.ai" if user.tier in WATERMARKED_TIERS else None
         dur = max(5.0, end_time - start_time)
@@ -357,20 +405,27 @@ async def _run_rerender_async(
                 overall_score=clip_row.overall_score,
                 confidence=clip_row.confidence,
                 hook_caption=hook_caption,
-                webcam=WebcamRegion(**((clip_row.signals_json or {}).get("webcam") or {})),
+                webcam=WebcamRegion(**(signals.get("webcam") or {})),
             )
-            if CaptionStyle(caption_style) != CaptionStyle.NONE:
-                try:
-                    audio = extract_audio_mp3(str(hq_seg), tmp_dir / "clip.mp3")
-                    ranked.words = [
-                        w.model_copy(update={"start": w.start + start_time, "end": w.end + start_time})
-                        for seg in transcribe_audio_file(audio)
-                        for w in seg.words
-                    ]
-                except Exception as exc:
-                    print(f"[rerender={clip_id}] captions unavailable: {exc}")
+            signals_changes: dict = {"layout": layout_mode}
+
+            def _transcribe():
+                audio = extract_audio_mp3(str(hq_seg), tmp_dir / "clip.mp3")
+                return [
+                    w.model_copy(update={"start": w.start + start_time, "end": w.end + start_time})
+                    for seg in transcribe_audio_file(audio)
+                    for w in seg.words
+                ]
+
+            if style != CaptionStyle.NONE:
+                ranked.words, signals_changes["captions"] = merge_captions(
+                    signals.get("captions"), captions, start_time, end_time, _transcribe
+                )
+            elif captions is not None and signals.get("captions"):
+                # Captions are off for now, but keep the text the person fixed
+                signals_changes["captions"] = {**signals["captions"], "words": captions}
+
             out_mp4 = tmp_dir / f"rerender_{clip_row.id}.mp4"
-            style = CaptionStyle(caption_style)
             mp4_path, thumb_path = render_vertical_clip(
                 source_video_path=hq_seg,
                 output_path=out_mp4,
@@ -384,12 +439,29 @@ async def _run_rerender_async(
             )
             r2_key = f"clips/{user.id}/{job.id}/{mp4_path.name}"
             storage.upload_file(mp4_path, r2_key, content_type="video/mp4")
-            clip_row.r2_key = r2_key
+            changes = {
+                "r2_key": r2_key,
+                "start_time": start_time,
+                "end_time": end_time,
+                "duration_seconds": end_time - start_time,
+                "caption_style": caption_style,
+            }
             if thumb_path:
                 t_key = f"clips/{user.id}/{job.id}/{thumb_path.name}"
                 storage.upload_file(thumb_path, t_key, content_type="image/jpeg")
-                clip_row.thumbnail_r2_key = t_key
-            await db.commit()
+                changes["thumbnail_r2_key"] = t_key
+            signals_changes["version"] = render_id
+    except Exception as exc:
+        print(f"[rerender={clip_id}] failed: {exc}")
+        message = (
+            str(exc)
+            if isinstance(exc, TranscriptionQuotaError)
+            else "The video couldn't be re-made."
+        )
+        await _finish_rerender(clip_id, render_id, {}, {}, message)
+        return
+
+    await _finish_rerender(clip_id, render_id, changes, signals_changes, None)
 
 
 @app.function(
@@ -407,6 +479,8 @@ def rerender_clip_job(
     caption_style: str,
     show_hook_banner: bool,
     layout_mode: str = "cam_game",
+    captions: list | None = None,
+    render_id: str | None = None,
 ) -> None:
     """Modal entrypoint to trim & re-render an existing clip."""
     asyncio.run(
@@ -418,5 +492,7 @@ def rerender_clip_job(
             caption_style,
             show_hook_banner,
             layout_mode,
+            captions,
+            render_id,
         )
     )

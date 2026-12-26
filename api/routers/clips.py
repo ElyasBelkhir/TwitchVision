@@ -6,10 +6,14 @@ Clips Router:
 - Trim & Re-Render clip with custom bounds, hook caption, and caption style (1 credit)
 - Push clip directly to a Discord webhook
 """
+import asyncio
+import logging
 import re
+import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -26,6 +30,10 @@ from core.ingest import download_youtube_media, extract_hls_segment, fetch_vod_m
 from core.models import CaptionStyle
 
 router = APIRouter(prefix="/v1/clips", tags=["clips"])
+logger = logging.getLogger(__name__)
+
+# The worker gives up after 5 minutes, so a re-render still "running" after this is lost
+RERENDER_TIMEOUT = timedelta(minutes=8)
 
 
 class FeedbackRequest(BaseModel):
@@ -36,13 +44,21 @@ class UpdateClipRequest(BaseModel):
     hook_caption: str = Field(min_length=1, max_length=240)
 
 
+class CaptionWord(BaseModel):
+    word: str = Field(min_length=1, max_length=60)
+    start: float = Field(ge=0.0)
+    end: float = Field(ge=0.0)
+
+
 class RerenderRequest(BaseModel):
     start_time: float = Field(ge=0.0)
     end_time: float = Field(gt=0.0)
-    hook_caption: Optional[str] = None
+    hook_caption: Optional[str] = Field(default=None, max_length=240)
     caption_style: CaptionStyle = CaptionStyle.BOLD_YELLOW
     show_hook_banner: bool = False
     layout_mode: str = "cam_game"
+    # Corrected caption text. Left out, the captions stay as they are.
+    captions: Optional[list[CaptionWord]] = Field(default=None, max_length=1500)
 
 
 class DiscordPushRequest(BaseModel):
@@ -54,30 +70,33 @@ def _file_name(channel: Optional[str], rank: int) -> str:
     return f"{prefix}_clip_{rank}.mp4" if prefix else f"clip_{rank}.mp4"
 
 
-def _dispatch_rerender(
-    clip_id: str,
-    start_time: float,
-    end_time: float,
-    hook_caption: str,
-    caption_style: str,
-    show_hook_banner: bool,
-    layout_mode: str = "cam_game",
-) -> None:
-    try:
-        import modal
+def _dispatch_rerender(clip_id: str, render_id: str, request: dict) -> None:
+    import modal
 
-        fn = modal.Function.from_name("twitchvision-worker", "rerender_clip_job")
-        fn.spawn(
-            clip_id,
-            start_time,
-            end_time,
-            hook_caption,
-            caption_style,
-            show_hook_banner,
-            layout_mode,
-        )
-    except Exception:
-        pass
+    fn = modal.Function.from_name("twitchvision-worker", "rerender_clip_job")
+    fn.spawn(
+        clip_id,
+        request["start_time"],
+        request["end_time"],
+        request["hook_caption"],
+        request["caption_style"],
+        request["show_hook_banner"],
+        request["layout_mode"],
+        captions=request["captions"],
+        render_id=render_id,
+    )
+
+
+def _render_state(signals: Optional[dict]) -> Optional[dict]:
+    """The re-render in progress or failed, if any, with what was asked so it can be retried."""
+    render = (signals or {}).get("render")
+    if not render:
+        return None
+    status, error = render["status"], render.get("error")
+    age = datetime.now(timezone.utc) - datetime.fromisoformat(render["started_at"])
+    if status == "rendering" and age > RERENDER_TIMEOUT:
+        status, error = "failed", "This took too long."
+    return {"status": status, "error": error, "request": render["request"]}
 
 
 async def _own_clip(
@@ -99,7 +118,7 @@ async def list_clips(
     db: AsyncSession = Depends(get_db),
 ):
     stmt = (
-        select(Clip, Job.preset, VodCache.channel, VodCache.title)
+        select(Clip, Job.preset, Job.custom_prompt, VodCache.channel, VodCache.title)
         .outerjoin(Job, Clip.job_id == Job.id)
         .outerjoin(VodCache, Clip.vod_id == VodCache.vod_id)
         .where(Clip.user_id == user.id)
@@ -113,6 +132,18 @@ async def list_clips(
 
     return [
         {
+            "search": custom_prompt or "",
+            "scores": {
+                "visual": c.visual_score,
+                "audio": c.audio_score,
+                "shareability": c.virality_score,
+            },
+            "peak": (c.signals_json or {}).get("peak"),
+            "captions": ((c.signals_json or {}).get("captions") or {}).get("words"),
+            "layout_mode": (c.signals_json or {}).get("layout") or "cam_game",
+            "version": (c.signals_json or {}).get("version"),
+            "render": _render_state(c.signals_json),
+            "link_expires_seconds": storage.ttl,
             "id": c.id,
             "job_id": c.job_id,
             "vod_id": c.vod_id,
@@ -137,7 +168,7 @@ async def list_clips(
             "thumbnail_url": storage.presigned_url(c.thumbnail_r2_key) if c.thumbnail_r2_key else None,
             "user_feedback": c.user_feedback,
         }
-        for c, preset, channel, title in rows
+        for c, preset, custom_prompt, channel, title in rows
     ]
 
 
@@ -192,7 +223,6 @@ async def update_clip(
 async def rerender_clip(
     clip_id: str,
     body: RerenderRequest,
-    background_tasks: BackgroundTasks,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -207,6 +237,10 @@ async def rerender_clip(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
 
+    current = _render_state(clip.signals_json)
+    if current and current["status"] == "rendering":
+        raise HTTPException(status_code=409, detail="This clip is already being re-made.")
+
     if not is_admin_email(user.email):
         try:
             await reserve_credits(
@@ -220,29 +254,31 @@ async def rerender_clip(
             raise HTTPException(status_code=402, detail=str(e)) from e
 
     new_caption = body.hook_caption if body.hook_caption is not None else clip.hook_caption
-    clip.start_time = body.start_time
-    clip.end_time = body.end_time
-    clip.duration_seconds = body.end_time - body.start_time
+    request = {
+        **body.model_dump(mode="json"),
+        "hook_caption": new_caption,
+    }
+    render = {
+        "id": uuid.uuid4().hex,
+        "status": "rendering",
+        "started_at": datetime.now(timezone.utc).isoformat(),
+        "request": request,
+    }
+    # The video, its times and its style only change once the new file exists
     clip.hook_caption = new_caption
-    clip.caption_style = body.caption_style.value
+    clip.signals_json = {**(clip.signals_json or {}), "render": render}
     await db.commit()
 
-    background_tasks.add_task(
-        _dispatch_rerender,
-        clip.id,
-        body.start_time,
-        body.end_time,
-        new_caption,
-        body.caption_style.value,
-        body.show_hook_banner,
-        body.layout_mode,
-    )
-    return {
-        "status": "rerendering",
-        "clip_id": clip.id,
-        "caption_style": clip.caption_style,
-        "layout_mode": body.layout_mode,
-    }
+    try:
+        await asyncio.to_thread(_dispatch_rerender, clip.id, render["id"], request)
+    except Exception as exc:
+        logger.warning("Could not start a re-render for clip %s: %s", clip.id, exc)
+        failed = {**render, "status": "failed", "error": "The re-render couldn't start."}
+        clip.signals_json = {**clip.signals_json, "render": failed}
+        await db.commit()
+        raise HTTPException(status_code=502, detail="The re-render couldn't start. Try again.") from exc
+
+    return {"status": "rendering", "clip_id": clip.id}
 
 
 @router.post("/{clip_id}/discord")
@@ -303,7 +339,8 @@ async def get_clip_context_preview(
     ctx_start = max(0.0, clip.start_time - 15.0)
     ctx_end = clip.end_time + 15.0
     ctx_dur = max(10.0, min(90.0, ctx_end - ctx_start))
-    ctx_key = f"clips/{user.id}/{job.id}/ctx_{clip.id}.mp4"
+    # The times are in the name, so a trimmed clip doesn't get footage cached for its old cut
+    ctx_key = f"clips/{user.id}/{job.id}/ctx_{clip.id}_{ctx_start:.0f}_{ctx_end:.0f}.mp4"
     storage = R2Storage()
 
     # Check if already cached in R2

@@ -141,6 +141,11 @@ class RankedClip(BaseModel):
     shareability_reason: str = ""
     webcam: WebcamRegion = Field(default_factory=WebcamRegion)
     words: List[TranscriptWord] = Field(default_factory=list)
+    # Where the clip peaks, in seconds of the source video
+    payoff_time: Optional[float] = None
+    chat_peak_time: Optional[float] = None
+    replay_peak_time: Optional[float] = None
+    chat_emotes: List[str] = Field(default_factory=list)
 
 
 class ClipResult(BaseModel):

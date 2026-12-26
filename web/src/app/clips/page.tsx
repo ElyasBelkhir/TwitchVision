@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Check,
@@ -10,6 +10,7 @@ import {
   Download,
   ExternalLink,
   Loader2,
+  RotateCcw,
   Save,
   Scissors,
   Send,
@@ -23,6 +24,7 @@ import {
   LayoutMode,
   loadSession,
   RecentJob,
+  RerenderPayload,
   rerenderClip,
   sendClipFeedback,
   sendClipToDiscord,
@@ -31,6 +33,10 @@ import {
 import { Navbar } from "@/components/Navbar";
 import { JobActivity } from "@/components/JobActivity";
 import { TrimStudioModal } from "@/components/TrimStudioModal";
+import { BackupPanel } from "@/components/BackupPanel";
+import { PeakBar } from "@/components/PeakBar";
+import { ScorePanel } from "@/components/ScorePanel";
+import { fmtTime } from "@/lib/time";
 
 type SortOption = "score" | "newest" | "duration";
 
@@ -41,14 +47,18 @@ function fmtPreset(p: string): string {
     .join(" ");
 }
 
-function fmtTime(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const rem = s % 60;
-  return h > 0
-    ? `${h}:${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`
-    : `${m}:${String(rem).padStart(2, "0")}`;
+/** New clip data, keeping the old media links where the video didn't change so playback goes on. */
+function keepPlaying(prev: ClipItem[], next: ClipItem[]): ClipItem[] {
+  return next.map((c) => {
+    const old = prev.find((p) => p.id === c.id);
+    if (!old || old.version !== c.version) return c;
+    return {
+      ...c,
+      video_url: old.video_url,
+      download_url: old.download_url,
+      thumbnail_url: old.thumbnail_url,
+    };
+  });
 }
 
 export default function ClipsPage() {
@@ -67,6 +77,10 @@ export default function ClipsPage() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedTranscriptId, setExpandedTranscriptId] = useState<string | null>(null);
   const [layoutMode, setLayoutMode] = useState<LayoutMode>("cam_game");
+  const [videoFailed, setVideoFailed] = useState(false);
+  const [reloadCount, setReloadCount] = useState(0);
+  const [connectionLost, setConnectionLost] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const [rerenderingLayout, setRerenderingLayout] = useState(false);
 
   const [hookTitleDraft, setHookTitleDraft] = useState("");
@@ -97,6 +111,12 @@ export default function ClipsPage() {
       // ignore
     }
     setJobFilter(new URLSearchParams(window.location.search).get("job_id"));
+    load();
+  }, []);
+
+  function load() {
+    setLoading(true);
+    setLoadError("");
     loadSession()
       .then(async (u) => {
         if (!u) return;
@@ -108,7 +128,7 @@ export default function ClipsPage() {
         setLoadError(err instanceof Error ? err.message : "Could not load your clips")
       )
       .finally(() => setLoading(false));
-  }, []);
+  }
 
   const activeJobs = jobs.filter((j) => j.status === "queued" || j.status === "running");
 
@@ -120,15 +140,48 @@ export default function ClipsPage() {
         const next = await fetchRecentJobs(25);
         const stillActive = next.filter((j) => j.status === "queued" || j.status === "running");
         if (activeJobs.some((j) => !stillActive.some((n) => n.id === j.id))) {
-          setClips(await fetchClips());
+          const fresh = await fetchClips();
+          setClips((prev) => keepPlaying(prev, fresh));
         }
         setJobs(next);
+        setConnectionLost(false);
       } catch {
+        setConnectionLost(true);
         setJobs((prev) => [...prev]); // temporary network error: try again
       }
     }, 2500);
     return () => window.clearTimeout(timer);
   }, [jobs]);
+
+  const rendering = clips.some((c) => c.render?.status === "rendering");
+
+  // While a clip is being re-made, check until it's done or has failed
+  useEffect(() => {
+    if (!rendering) return;
+    const timer = window.setTimeout(async () => {
+      try {
+        const fresh = await fetchClips();
+        setClips((prev) => keepPlaying(prev, fresh));
+        setConnectionLost(false);
+      } catch {
+        setConnectionLost(true);
+        setClips((prev) => [...prev]); // try again
+      }
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [clips, rendering]);
+
+  async function reloadVideo() {
+    setStatusMsg("");
+    try {
+      // Fresh links: the old ones stop working after a while
+      setClips(await fetchClips());
+      setVideoFailed(false);
+      setReloadCount((n) => n + 1);
+    } catch {
+      setStatusMsg("Couldn't reload the video. Check your connection and try again.");
+    }
+  }
 
   function showAllClips() {
     setJobFilter(null);
@@ -185,6 +238,16 @@ export default function ClipsPage() {
     }
   }, [activeClip?.id, activeClip?.hook_caption, activeClip?.rank]);
 
+  useEffect(() => {
+    setVideoFailed(false);
+  }, [activeClip?.id, activeClip?.version]);
+
+  useEffect(() => {
+    setLayoutMode(activeClip?.layout_mode ?? "cam_game");
+  }, [activeClip?.id, activeClip?.layout_mode]);
+
+  const isRendering = activeClip?.render?.status === "rendering";
+
   const shareReady = !!activeClip && shareFile?.url === activeClip.video_url;
 
   const filteredApproved = filteredClips.filter((c) => c.user_feedback === 1).length;
@@ -203,7 +266,7 @@ export default function ClipsPage() {
         setSelectedClipId(filteredClips[curIdx + 1].id);
       }
     } catch {
-      // ignore
+      setStatusMsg("Couldn't save that. Check your connection and try again.");
     }
   }
 
@@ -233,27 +296,39 @@ export default function ClipsPage() {
     }
   }
 
-  async function handleApplyLayout(mode: LayoutMode) {
-    if (!activeClip) return;
+  /** Show the re-render as running straight away; polling takes it from there. */
+  function markRendering(clipId: string, request: RerenderPayload) {
+    setClips((prev) =>
+      prev.map((c) => (c.id === clipId ? { ...c, render: { status: "rendering", request } } : c))
+    );
+  }
+
+  async function startRerender(clipId: string, request: RerenderPayload) {
     setRerenderingLayout(true);
     setStatusMsg("");
     try {
-      await rerenderClip(activeClip.id, {
-        start_time: activeClip.start_time,
-        end_time: activeClip.end_time,
-        hook_caption: hookTitleDraft.trim() || activeClip.hook_caption,
-        caption_style: activeClip.caption_style || "bold_yellow",
-        show_hook_banner: false,
-        layout_mode: mode,
-      });
-      setStatusMsg(
-        `Re-rendering clip in "${mode === "cam_game" ? "Cam + game" : mode === "game_only" ? "Game only" : "Cam only"}" layout — refresh in ~20s.`
-      );
+      await rerenderClip(clipId, request);
+      markRendering(clipId, request);
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : "Layout re-render failed");
+      setStatusMsg(err instanceof Error ? err.message : "Re-render failed");
+      // The server records a re-render that couldn't start
+      const fresh = await fetchClips().catch(() => null);
+      if (fresh) setClips((prev) => keepPlaying(prev, fresh));
     } finally {
       setRerenderingLayout(false);
     }
+  }
+
+  function handleApplyLayout(mode: LayoutMode) {
+    if (!activeClip) return;
+    startRerender(activeClip.id, {
+      start_time: activeClip.start_time,
+      end_time: activeClip.end_time,
+      hook_caption: hookTitleDraft.trim() || activeClip.hook_caption,
+      caption_style: activeClip.caption_style || "bold_yellow",
+      show_hook_banner: false,
+      layout_mode: mode,
+    });
   }
 
   async function handleDiscordSend(clipId: string) {
@@ -266,7 +341,7 @@ export default function ClipsPage() {
         // ignore
       }
       await sendClipToDiscord(clipId, discordUrl.trim());
-      setStatusMsg("Sent clip to Discord!");
+      setStatusMsg("Sent the title, score and video link to Discord.");
       setShowDiscord(false);
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Discord send failed");
@@ -296,7 +371,9 @@ export default function ClipsPage() {
       instagram: "Instagram Reels",
     };
     window.open(urls[platform], "_blank", "noopener,noreferrer");
-    setStatusMsg(`Copied hook title & started MP4 download for ${labels[platform]}.`);
+    setStatusMsg(
+      `Your title is copied and the MP4 is downloading. Upload it on ${labels[platform]} to post it.`
+    );
   }
 
   async function handlePostFromPhone(clip: ClipItem) {
@@ -331,23 +408,23 @@ export default function ClipsPage() {
     }
   }
 
-  async function handleShareClip(clip: ClipItem) {
-    const title = hookTitleDraft.trim() || clip.hook_caption || `Clip #${clip.rank}`;
-    if (navigator.share) {
-      try {
-        await navigator.share({ title, url: clip.video_url });
-        return;
-      } catch {
-        // fallback to clipboard
-      }
-    }
-    navigator.clipboard?.writeText(clip.video_url).catch(() => {});
-    setStatusMsg("Copied clip video link to clipboard.");
+  function linkLifetime(clip: ClipItem): string {
+    const minutes = Math.round((clip.link_expires_seconds ?? 3600) / 60);
+    if (minutes < 120) return `${minutes} minutes`;
+    const hours = Math.round(minutes / 60);
+    return hours < 48 ? `${hours} hours` : `${Math.round(hours / 24)} days`;
   }
 
-  function handleExportApproved() {
-    const approved = filteredClips.filter((c) => c.user_feedback === 1);
-    const targets = approved.length > 0 ? approved : activeClip ? [activeClip] : [];
+  async function handleCopyLink(clip: ClipItem) {
+    try {
+      await navigator.clipboard.writeText(clip.video_url);
+      setStatusMsg(`Video link copied. It works for ${linkLifetime(clip)}.`);
+    } catch {
+      setStatusMsg("Couldn't copy the link. Use Download MP4 instead.");
+    }
+  }
+
+  function downloadClips(targets: ClipItem[]) {
     if (targets.length === 0) return;
     targets.forEach((clip, idx) => {
       setTimeout(() => {
@@ -360,6 +437,11 @@ export default function ClipsPage() {
       }, idx * 250);
     });
     setStatusMsg(`Downloading ${targets.length} clip${targets.length === 1 ? "" : "s"}...`);
+  }
+
+  function handleExportApproved() {
+    const approved = filteredClips.filter((c) => c.user_feedback === 1);
+    downloadClips(approved.length > 0 ? approved : activeClip ? [activeClip] : []);
   }
 
   return (
@@ -469,6 +551,12 @@ export default function ClipsPage() {
           </div>
         )}
 
+        {connectionLost && (
+          <p role="status" className="mb-4 text-xs text-text-secondary">
+            Connection lost. Trying again...
+          </p>
+        )}
+
         {!loading && !loadError && (
           <JobActivity
             jobs={jobs}
@@ -478,10 +566,20 @@ export default function ClipsPage() {
         )}
 
         {loading ? (
-          <p className="mt-8 text-sm text-text-muted">Loading clips...</p>
+          <p role="status" className="mt-8 flex items-center gap-2 text-sm text-text-muted">
+            <Loader2 className="h-4 w-4 animate-spin text-accent" />
+            Loading your clips...
+          </p>
         ) : loadError ? (
           <div className="mt-8 rounded-[12px] border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-300">
-            {loadError}
+            <p>{loadError}</p>
+            <button
+              type="button"
+              onClick={load}
+              className="mt-3 inline-flex h-11 items-center rounded-[10px] bg-accent px-4 text-xs font-semibold text-bg"
+            >
+              Try again
+            </button>
           </div>
         ) : filteredClips.length === 0 ? (
           activeJobs.length > 0 ? null : (
@@ -570,16 +668,64 @@ export default function ClipsPage() {
               <div className="flex flex-col items-center">
                 <div className="relative aspect-[9/16] w-full max-w-[330px] overflow-hidden rounded-[22px] border border-border-subtle bg-black">
                   <video
-                    key={activeClip.id}
+                    ref={videoRef}
+                    key={`${activeClip.id}:${activeClip.version ?? ""}:${reloadCount}`}
                     src={activeClip.video_url}
                     poster={activeClip.thumbnail_url || undefined}
+                    onError={() => setVideoFailed(true)}
                     controls
                     className="h-full w-full object-contain"
                   />
+                  {isRendering && (
+                    <div
+                      role="status"
+                      className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-bg/80 px-6 text-center"
+                    >
+                      <Loader2 className="h-6 w-6 animate-spin text-accent" />
+                      <p className="text-sm font-semibold text-text">Re-making your clip</p>
+                      <p className="text-xs text-text-secondary">
+                        This can take a few minutes. You can leave and come back.
+                      </p>
+                    </div>
+                  )}
+                  {videoFailed && !isRendering && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-bg px-6 text-center">
+                      <p className="text-sm text-text-secondary">The video didn&apos;t load.</p>
+                      <button
+                        type="button"
+                        onClick={reloadVideo}
+                        className="inline-flex h-11 items-center rounded-[10px] bg-accent px-4 text-xs font-semibold text-bg"
+                      >
+                        Reload video
+                      </button>
+                    </div>
+                  )}
                   <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/70 px-2 py-0.5 font-mono text-[11px] text-text-primary">
                     {fmtTime(activeClip.start_time)} / {activeClip.duration_seconds.toFixed(0)}s
                   </div>
                 </div>
+
+                {activeClip.render?.status === "failed" && (
+                  <div
+                    role="alert"
+                    className="mt-3 w-full max-w-[330px] rounded-[12px] border border-red-500/40 bg-red-500/10 p-3"
+                  >
+                    <p className="text-xs text-text">
+                      Your changes weren&apos;t applied. {activeClip.render.error}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => startRerender(activeClip.id, activeClip.render!.request)}
+                      disabled={rerenderingLayout}
+                      className="mt-2 inline-flex h-11 items-center gap-1.5 rounded-[10px] bg-accent px-4 text-xs font-semibold text-bg disabled:opacity-60"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Try again
+                    </button>
+                  </div>
+                )}
+
+                <PeakBar clip={activeClip} videoRef={videoRef} />
 
                 <div className="mt-4 flex w-full max-w-[330px] gap-3">
                   <button
@@ -603,6 +749,8 @@ export default function ClipsPage() {
             {/* Right Column: Inspector & Send To Panel */}
             {activeClip && (
               <div className="space-y-5 rounded-[18px] border border-border-subtle bg-surface p-5">
+                <ScorePanel clip={activeClip} />
+
                 {/* Editable Hook Title */}
                 <div>
                   <div className="mb-1.5 flex items-center justify-between">
@@ -655,12 +803,6 @@ export default function ClipsPage() {
                       <span>Save</span>
                     </button>
                   </div>
-                  {activeClip.proof_of_humor && (
-                    <p className="mt-2 text-xs leading-relaxed text-text-muted">
-                      {activeClip.proof_of_humor}
-                    </p>
-                  )}
-
                   {activeClip.transcription && (
                     <div className="mt-2">
                       <button
@@ -692,35 +834,28 @@ export default function ClipsPage() {
                   )}
                 </div>
 
-                {/* Trim Bar + Visual Trim Studio trigger */}
+                {/* Timing and captions */}
                 <div>
-                  <div className="mb-1.5 flex items-center justify-between">
-                    <span className="text-[13px] font-medium text-text-secondary">Trim</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setStatusMsg("");
-                        setEditingClip(activeClip);
-                      }}
-                      title="Open Visual Trim Studio"
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-hype hover:underline"
-                    >
-                      <Scissors className="h-3.5 w-3.5" />
-                      <span>Edit ±15s</span>
-                    </button>
-                  </div>
-                  <div className="rounded-[10px] border border-border-subtle bg-surface-sunken p-2.5">
-                    <div className="h-3 w-full overflow-hidden rounded bg-border-subtle">
-                      <div className="mx-auto h-full w-3/4 border-x-2 border-hype bg-hype-tint" />
-                    </div>
-                    <div className="mt-1.5 flex justify-between font-mono text-[11px] text-text-muted">
-                      <span>{fmtTime(activeClip.start_time)}</span>
-                      <span className="text-text-secondary">
-                        {activeClip.duration_seconds.toFixed(0)}s
-                      </span>
-                      <span>{fmtTime(activeClip.end_time)}</span>
-                    </div>
-                  </div>
+                  <span className="mb-1.5 block text-[13px] font-medium text-text-secondary">
+                    Timing and captions
+                  </span>
+                  <p className="font-mono text-[11px] text-text-muted">
+                    {fmtTime(activeClip.start_time)} to {fmtTime(activeClip.end_time)} ·{" "}
+                    {activeClip.duration_seconds.toFixed(0)}s
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStatusMsg("");
+                      setEditingClip(activeClip);
+                    }}
+                    disabled={isRendering}
+                    title="Open Visual Trim Studio"
+                    className="mt-2 inline-flex h-11 w-full items-center justify-center gap-2 rounded-[10px] border border-border-strong text-xs font-semibold text-text hover:border-accent disabled:opacity-50"
+                  >
+                    <Scissors className="h-3.5 w-3.5" />
+                    <span>Edit timing and captions</span>
+                  </button>
                 </div>
 
                 {/* Layout Segmented Control */}
@@ -732,7 +867,7 @@ export default function ClipsPage() {
                     <button
                       type="button"
                       onClick={() => handleApplyLayout(layoutMode)}
-                      disabled={rerenderingLayout}
+                      disabled={rerenderingLayout || isRendering}
                       className="inline-flex items-center gap-1 text-xs font-semibold text-hype hover:underline disabled:opacity-50"
                     >
                       {rerenderingLayout && <Loader2 className="h-3 w-3 animate-spin" />}
@@ -765,15 +900,15 @@ export default function ClipsPage() {
                 <div>
                   <div className="mb-2 flex items-center justify-between">
                     <span className="text-[13px] font-medium text-text-secondary">
-                      Send to
+                      Share
                     </span>
                     <button
                       type="button"
-                      onClick={() => handleShareClip(activeClip)}
+                      onClick={() => handleCopyLink(activeClip)}
                       className="inline-flex items-center gap-1 text-[11px] text-text-muted hover:text-text-primary"
                     >
                       <Share2 className="h-3 w-3" />
-                      <span>Copy Link</span>
+                      <span>Copy video link</span>
                     </button>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
@@ -799,7 +934,8 @@ export default function ClipsPage() {
                           </span>
                         </button>
                         <p className="mt-1.5 text-xs text-text-muted">
-                          Pick TikTok, Instagram or YouTube. Your title is copied, ready to paste.
+                          Sends the video file to the app you pick. Your title is copied, ready to
+                          paste. You publish it there.
                         </p>
                       </div>
                     ) : (
@@ -809,7 +945,7 @@ export default function ClipsPage() {
                           onClick={() => handleSendToPlatform("youtube", activeClip)}
                           className="inline-flex h-10 items-center justify-center gap-1 rounded-[10px] border border-hype/40 bg-hype-tint text-xs font-medium text-text-primary hover:border-hype"
                         >
-                          <span>YouTube Shorts</span>
+                          <span>Open YouTube</span>
                           <ExternalLink className="h-3 w-3 opacity-70" />
                         </button>
                         <button
@@ -817,7 +953,7 @@ export default function ClipsPage() {
                           onClick={() => handleSendToPlatform("tiktok", activeClip)}
                           className="inline-flex h-10 items-center justify-center gap-1 rounded-[10px] border border-hype/40 bg-hype-tint text-xs font-medium text-text-primary hover:border-hype"
                         >
-                          <span>TikTok</span>
+                          <span>Open TikTok</span>
                           <ExternalLink className="h-3 w-3 opacity-70" />
                         </button>
                         <button
@@ -825,7 +961,7 @@ export default function ClipsPage() {
                           onClick={() => handleSendToPlatform("instagram", activeClip)}
                           className="inline-flex h-10 items-center justify-center gap-1 rounded-[10px] border border-border-strong text-xs font-medium text-text-secondary hover:text-text-primary"
                         >
-                          <span>Instagram Reels</span>
+                          <span>Open Instagram</span>
                           <ExternalLink className="h-3 w-3 opacity-70" />
                         </button>
                       </>
@@ -839,6 +975,12 @@ export default function ClipsPage() {
                       <span>Download MP4</span>
                     </a>
                   </div>
+                  {!canShareFiles && (
+                    <p className="mt-2 text-[11px] leading-relaxed text-text-muted">
+                      The site buttons download the MP4, copy your title and open the site. Nothing
+                      is posted for you.
+                    </p>
+                  )}
 
                   <button
                     type="button"
@@ -846,8 +988,16 @@ export default function ClipsPage() {
                     className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-[10px] border border-border-subtle text-xs text-text-muted hover:border-border-strong hover:text-text-primary"
                   >
                     <Send className="h-3.5 w-3.5" />
-                    <span>Send to Discord Webhook</span>
+                    <span>Send to Discord</span>
                   </button>
+
+                  {showDiscord && (
+                    <p className="mt-2 text-[11px] leading-relaxed text-text-muted">
+                      Posts the title, score, description, thumbnail and a video link to your
+                      channel. The video file isn&apos;t uploaded, and the link works for{" "}
+                      {linkLifetime(activeClip)}.
+                    </p>
+                  )}
 
                   {showDiscord && (
                     <div className="mt-2 flex gap-1.5 rounded-[10px] border border-border-subtle bg-surface-sunken p-2 text-xs">
@@ -872,14 +1022,19 @@ export default function ClipsPage() {
             )}
           </div>
         )}
+
+        {!loading && !loadError && (
+          <BackupPanel clipCount={clips.length} onDownloadAll={() => downloadClips(clips)} />
+        )}
       </main>
 
       {editingClip && (
         <TrimStudioModal
           clip={editingClip}
           onClose={() => setEditingClip(null)}
-          onQueued={() => {
-            setStatusMsg("Re-render queued on Modal! Refresh in ~20s to view updated clip.");
+          onQueued={(request) => {
+            markRendering(editingClip.id, request);
+            setEditingClip(null);
           }}
         />
       )}
