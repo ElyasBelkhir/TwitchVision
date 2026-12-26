@@ -2,12 +2,19 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Film, Loader2, Play, RotateCcw, ShieldCheck, X } from "lucide-react";
-import { CaptionStyle, ClipItem, fetchClipContext, rerenderClip } from "@/lib/api";
+import {
+  CaptionStyle,
+  ClipItem,
+  fetchClipContext,
+  rerenderClip,
+  RerenderPayload,
+} from "@/lib/api";
+import { captionLines, lineText, retime } from "@/lib/captions";
 
 interface TrimStudioModalProps {
   clip: ClipItem;
   onClose: () => void;
-  onQueued: () => void;
+  onQueued: (request: RerenderPayload) => void;
 }
 
 function fmtSec(sec: number): string {
@@ -38,6 +45,29 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
 
   const activeBase = ctxUrl ? ctxStart : clip.start_time;
 
+  // Corrected text by line number, and a shift that applies to every caption
+  const [edits, setEdits] = useState<Record<number, string>>({});
+  const [shift, setShift] = useState(0);
+  const [playhead, setPlayhead] = useState(activeBase);
+  const lines = captionLines(clip.captions ?? []);
+  const shownLines = lines
+    .map((line, i) => ({ line, i }))
+    .filter(({ line }) => line.end + shift > trimStart && line.start + shift < trimEnd);
+  const current = shownLines.find(
+    ({ line }) => playhead >= line.start + shift && playhead < line.end + shift
+  );
+
+  function editedCaptions() {
+    if (shift === 0 && Object.keys(edits).length === 0) return undefined;
+    return lines
+      .flatMap((line, i) => (i in edits ? retime(line, edits[i]) : line.words))
+      .map((w) => ({
+        word: w.word,
+        start: Math.max(0, w.start + shift),
+        end: Math.max(0, w.end + shift),
+      }));
+  }
+
   async function handleLoadContext() {
     setLoadingCtx(true);
     setCtxError("");
@@ -59,6 +89,7 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
     if (!el) return;
     const onTimeUpdate = () => {
       const absNow = activeBase + el.currentTime;
+      setPlayhead(absNow);
       if (absNow >= trimEnd) {
         el.pause();
       }
@@ -91,14 +122,17 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
     setSubmitting(true);
     setError("");
     try {
-      await rerenderClip(clip.id, {
+      const request: RerenderPayload = {
         start_time: trimStart,
         end_time: trimEnd,
         hook_caption: hookCaption,
         caption_style: captionStyle,
         show_hook_banner: showHookBanner,
-      });
-      onQueued();
+        layout_mode: clip.layout_mode,
+        captions: editedCaptions(),
+      };
+      await rerenderClip(clip.id, request);
+      onQueued(request);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Re-render failed");
     } finally {
@@ -112,11 +146,11 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
   const widthPct = Math.max(2, Math.min(100 - leftPct, (duration / totalRange) * 100));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 shadow-2xl md:flex-row">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-border bg-surface md:flex-row">
         {/* Left: Video Player + Overlays */}
         <div className="relative flex flex-1 items-center justify-center bg-black p-4">
-          <div className="relative aspect-[9/16] h-[420px] overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900">
+          <div className="relative aspect-[9/16] h-[420px] overflow-hidden rounded-xl border border-border bg-surface-sunken">
             <video
               ref={videoRef}
               src={ctxUrl || clip.video_url}
@@ -130,13 +164,13 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
               </div>
             )}
 
-            {captionStyle !== "none" && (
+            {ctxUrl && captionStyle !== "none" && current && (
               <div
                 className={`pointer-events-none absolute bottom-16 left-4 right-4 text-center text-xs font-extrabold uppercase tracking-wide drop-shadow-[0_2px_2px_rgba(0,0,0,0.9)] ${
                   captionStyle === "bold_yellow" ? "text-yellow-300" : "text-white"
                 }`}
               >
-                Sample {captionStyle === "bold_yellow" ? "Bold Yellow" : "Clean White"} Caption
+                {edits[current.i] ?? lineText(current.line)}
               </div>
             )}
 
@@ -154,13 +188,13 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
         </div>
 
         {/* Right: Timeline & Controls */}
-        <div className="flex w-full flex-col justify-between overflow-y-auto border-t border-zinc-800 p-5 md:w-[380px] md:border-l md:border-t-0">
+        <div className="flex w-full flex-col justify-between overflow-y-auto border-t border-border p-5 md:w-[380px] md:border-l md:border-t-0">
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-white">Visual Trim Studio</h2>
               <button
                 onClick={onClose}
-                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                className="rounded-lg p-1 text-text-muted hover:bg-surface-selected hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -171,7 +205,7 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
                 type="button"
                 onClick={handleLoadContext}
                 disabled={loadingCtx}
-                className="flex w-full items-center justify-center gap-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 py-2 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-50"
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-accent/40 bg-accent-tint py-2 text-xs font-semibold text-accent hover:bg-accent-tint disabled:opacity-50"
               >
                 {loadingCtx ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -190,9 +224,9 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
             {ctxError && <p className="text-[11px] text-amber-300">{ctxError}</p>}
 
             {/* Dual-Handle Range Visualizer */}
-            <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-900/60 p-3">
+            <div className="space-y-2 rounded-xl border border-border bg-surface-sunken p-3">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-mono text-zinc-300">
+                <span className="font-mono text-text-secondary">
                   {fmtSec(trimStart)} → {fmtSec(trimEnd)}
                 </span>
                 <span
@@ -206,16 +240,16 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
                 </span>
               </div>
 
-              <div className="relative h-3 w-full rounded-full bg-zinc-800">
+              <div className="relative h-3 w-full rounded-full bg-surface-selected">
                 <div
                   style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                  className="absolute top-0 h-full rounded-full bg-cyan-500"
+                  className="absolute top-0 h-full rounded-full bg-accent"
                 />
               </div>
 
               <div className="space-y-1.5 pt-1">
                 <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="text-zinc-400">Start</span>
+                  <span className="text-text-muted">Start</span>
                   <input
                     type="range"
                     min={ctxStart}
@@ -223,20 +257,20 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
                     step={0.5}
                     value={trimStart}
                     onChange={(e) => setTrimStart(Number(e.target.value))}
-                    className="flex-1 accent-cyan-500"
+                    className="flex-1 accent-accent"
                   />
                   <div className="flex gap-1">
                     <button
                       type="button"
                       onClick={() => nudgeStart(-1)}
-                      className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-200 hover:bg-zinc-700"
+                      className="rounded bg-surface-selected px-1.5 py-0.5 text-text hover:bg-border-strong"
                     >
                       -1s
                     </button>
                     <button
                       type="button"
                       onClick={() => nudgeStart(1)}
-                      className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-200 hover:bg-zinc-700"
+                      className="rounded bg-surface-selected px-1.5 py-0.5 text-text hover:bg-border-strong"
                     >
                       +1s
                     </button>
@@ -244,7 +278,7 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
                 </div>
 
                 <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="text-zinc-400">End</span>
+                  <span className="text-text-muted">End</span>
                   <input
                     type="range"
                     min={trimStart + 5}
@@ -252,20 +286,20 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
                     step={0.5}
                     value={trimEnd}
                     onChange={(e) => setTrimEnd(Number(e.target.value))}
-                    className="flex-1 accent-cyan-500"
+                    className="flex-1 accent-accent"
                   />
                   <div className="flex gap-1">
                     <button
                       type="button"
                       onClick={() => nudgeEnd(-1)}
-                      className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-200 hover:bg-zinc-700"
+                      className="rounded bg-surface-selected px-1.5 py-0.5 text-text hover:bg-border-strong"
                     >
                       -1s
                     </button>
                     <button
                       type="button"
                       onClick={() => nudgeEnd(1)}
-                      className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-200 hover:bg-zinc-700"
+                      className="rounded bg-surface-selected px-1.5 py-0.5 text-text hover:bg-border-strong"
                     >
                       +1s
                     </button>
@@ -277,7 +311,7 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
                 <button
                   type="button"
                   onClick={playSelection}
-                  className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-zinc-800 py-1.5 text-xs font-semibold text-white hover:bg-zinc-700"
+                  className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-surface-selected py-1.5 text-xs font-semibold text-white hover:bg-border-strong"
                 >
                   <Play className="h-3.5 w-3.5" />
                   <span>Play Selection</span>
@@ -288,21 +322,77 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
                     setTrimStart(Math.round(clip.start_time * 10) / 10);
                     setTrimEnd(Math.round(clip.end_time * 10) / 10);
                   }}
-                  className="flex items-center gap-1 rounded-lg border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
+                  className="flex items-center gap-1 rounded-lg border border-border-strong px-2.5 py-1.5 text-xs text-text-secondary hover:bg-surface-selected"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
 
+            {captionStyle !== "none" && (
+              <fieldset className="space-y-2 rounded-xl border border-border bg-surface-sunken p-3">
+                <legend className="px-1 text-xs font-medium text-text-secondary">
+                  Caption text
+                </legend>
+                {!clip.captions ? (
+                  <p className="text-xs text-text-muted">
+                    This clip was made before captions could be edited. Re-render it once and the
+                    text will show up here.
+                  </p>
+                ) : shownLines.length === 0 ? (
+                  <p className="text-xs text-text-muted">No speech in this part.</p>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-text-muted">
+                      <span>
+                        Timing {shift > 0 ? "+" : ""}
+                        {shift.toFixed(1)}s
+                      </span>
+                      <span className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setShift(Math.round((shift - 0.1) * 10) / 10)}
+                          className="h-9 rounded-[10px] border border-border-strong px-3 text-text"
+                        >
+                          Earlier
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShift(Math.round((shift + 0.1) * 10) / 10)}
+                          className="h-9 rounded-[10px] border border-border-strong px-3 text-text"
+                        >
+                          Later
+                        </button>
+                      </span>
+                    </div>
+                    <div className="max-h-48 space-y-1.5 overflow-y-auto">
+                      {shownLines.map(({ line, i }) => (
+                        <label key={i} className="flex items-center gap-2">
+                          <span className="w-10 shrink-0 font-mono text-[11px] text-text-muted">
+                            {Math.max(0, line.start + shift - trimStart).toFixed(1)}s
+                          </span>
+                          <input
+                            type="text"
+                            value={edits[i] ?? lineText(line)}
+                            onChange={(e) => setEdits({ ...edits, [i]: e.target.value })}
+                            className="h-9 min-w-0 flex-1 rounded-[10px] border border-border-strong bg-surface px-2.5 text-xs text-text focus:border-accent focus:outline-none"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </fieldset>
+            )}
+
             <div className="space-y-2 text-xs">
-              <label className="block text-zinc-400">
-                Hook Caption
+              <label className="block text-text-muted">
+                Hook title
                 <input
                   type="text"
                   value={hookCaption}
                   onChange={(e) => setHookCaption(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-white"
+                  className="mt-1 w-full rounded-lg border border-border-strong bg-surface-sunken px-3 py-1.5 text-white"
                 />
               </label>
 
@@ -310,18 +400,18 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
                 <select
                   value={captionStyle}
                   onChange={(e) => setCaptionStyle(e.target.value as CaptionStyle)}
-                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-white"
+                  className="rounded-lg border border-border-strong bg-surface-sunken px-2.5 py-1.5 text-white"
                 >
                   <option value="bold_yellow">Bold Yellow Pop</option>
                   <option value="clean_white">Clean White</option>
                   <option value="none">No Captions</option>
                 </select>
-                <label className="flex items-center gap-1.5 text-zinc-300">
+                <label className="flex items-center gap-1.5 text-text-secondary">
                   <input
                     type="checkbox"
                     checked={showHookBanner}
                     onChange={(e) => setShowHookBanner(e.target.checked)}
-                    className="accent-cyan-500"
+                    className="accent-accent"
                   />
                   3s Banner
                 </label>
@@ -330,7 +420,7 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
               <button
                 type="button"
                 onClick={() => setShowSafeZone(!showSafeZone)}
-                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/60 py-1.5 text-zinc-300 hover:bg-zinc-800"
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-surface-sunken py-1.5 text-text-secondary hover:bg-surface-selected"
               >
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
                 <span>{showSafeZone ? "Hide" : "Show"} TikTok Safe Zone</span>
@@ -338,15 +428,15 @@ export function TrimStudioModal({ clip, onClose, onQueued }: TrimStudioModalProp
             </div>
           </div>
 
-          <div className="mt-4 space-y-2 border-t border-zinc-800 pt-3">
+          <div className="mt-4 space-y-2 border-t border-border pt-3">
             {error && <p className="text-xs text-red-400">{error}</p>}
             <button
               type="button"
               onClick={handleSubmit}
               disabled={submitting}
-              className="w-full rounded-xl bg-cyan-600 py-2.5 text-sm font-semibold text-white hover:bg-cyan-500 disabled:opacity-50"
+              className="w-full rounded-xl bg-accent py-2.5 text-sm font-semibold text-bg hover:bg-accent-hover disabled:opacity-50"
             >
-              {submitting ? "Queueing Re-Render..." : "Re-Render at 1080p"}
+              {submitting ? "Starting..." : "Re-Render at 1080p"}
             </button>
           </div>
         </div>

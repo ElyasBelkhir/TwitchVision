@@ -44,6 +44,35 @@ export interface JobResponse {
   error_message?: string | null;
 }
 
+export interface CaptionWord {
+  word: string;
+  start: number;
+  end: number;
+}
+
+export interface ClipPeak {
+  time?: number | null;
+  chat_time?: number | null;
+  replay_time?: number | null;
+  emotes?: string[];
+}
+
+export interface RerenderPayload {
+  start_time: number;
+  end_time: number;
+  hook_caption?: string;
+  caption_style: CaptionStyle;
+  show_hook_banner: boolean;
+  layout_mode?: LayoutMode;
+  captions?: CaptionWord[] | null;
+}
+
+export interface ClipRender {
+  status: "rendering" | "failed";
+  error?: string | null;
+  request: RerenderPayload;
+}
+
 export interface ClipItem {
   id: string;
   job_id: string;
@@ -68,6 +97,15 @@ export interface ClipItem {
   download_url?: string;
   thumbnail_url?: string | null;
   user_feedback?: number | null;
+  search?: string;
+  scores?: { visual: number; audio: number; shareability: number };
+  peak?: ClipPeak | null;
+  captions?: CaptionWord[] | null;
+  layout_mode?: LayoutMode;
+  /** Changes when a re-render replaces the video. */
+  version?: string | null;
+  render?: ClipRender | null;
+  link_expires_seconds?: number;
 }
 
 export type ClipLengthRange = "15-30" | "30-60" | "60-90";
@@ -181,6 +219,47 @@ export async function fetchClipFile(clip: ClipItem): Promise<File> {
   });
   if (!res.ok) throw new ApiError("Could not load the clip", res.status);
   return new File([await res.blob()], `clip_${clip.rank}.mp4`, { type: "video/mp4" });
+}
+
+// Keys this browser used before opening a private link, newest last
+const PREVIOUS_KEYS = "tv_previous_tokens";
+
+function previousKeys(): string[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PREVIOUS_KEYS) || "[]");
+    return Array.isArray(saved) ? saved : [];
+  } catch {
+    return [];
+  }
+}
+
+export function previousLibraryCount(): number {
+  return typeof window === "undefined" ? 0 : previousKeys().length;
+}
+
+/** Show another library in this browser. The current key is set aside, never thrown away. */
+export function openLibrary(token: string): void {
+  const current = getStoredToken();
+  if (current && current !== token) {
+    const kept = previousKeys().filter((k) => k !== current && k !== token);
+    localStorage.setItem(PREVIOUS_KEYS, JSON.stringify([...kept, current]));
+  }
+  setStoredToken(token);
+}
+
+export function restorePreviousLibrary(): void {
+  const last = previousKeys().pop();
+  if (last) openLibrary(last);
+}
+
+/** Whether a private link's key still works. Throws if that can't be checked. */
+export async function checkLibraryKey(token: string): Promise<boolean> {
+  const res = await fetch(`${API_BASE}/v1/auth/me`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (res.status === 401) return false;
+  if (!res.ok) throw new ApiError("Could not check the link", res.status);
+  return true;
 }
 
 export async function fetchMe() {
@@ -304,23 +383,11 @@ export async function updateClipHookTitle(clipId: string, hook_caption: string) 
   });
 }
 
-export async function rerenderClip(
-  clipId: string,
-  payload: {
-    start_time: number;
-    end_time: number;
-    hook_caption?: string;
-    caption_style: CaptionStyle;
-    show_hook_banner: boolean;
-    layout_mode?: LayoutMode;
-  }
-) {
-  return apiFetch<{
-    status: string;
-    clip_id: string;
-    caption_style: CaptionStyle;
-    layout_mode?: LayoutMode;
-  }>(`/v1/clips/${clipId}/rerender`, { method: "POST", body: JSON.stringify(payload) });
+export async function rerenderClip(clipId: string, payload: RerenderPayload) {
+  return apiFetch<{ status: string; clip_id: string }>(`/v1/clips/${clipId}/rerender`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function sendClipToDiscord(clipId: string, webhook_url: string) {
@@ -350,7 +417,32 @@ export async function searchYouTubeVideos(query: string) {
   );
 }
 
-export type RecentJob = JobResponse & { preset: string; created_at: string };
+export type RecentJob = JobResponse & {
+  preset: string;
+  created_at: string;
+  custom_prompt?: string;
+  ai_mode?: AIMode;
+  scan_mode?: ScanMode;
+  max_clips?: number;
+  enable_captions?: boolean;
+  lookback_minutes?: number | null;
+  target_duration_range?: ClipLengthRange;
+};
+
+/** Run a past job again with the settings it had. */
+export async function retryJob(job: RecentJob) {
+  return createJob({
+    vod_url: job.vod_url,
+    preset: job.preset as PromptPreset,
+    custom_prompt: job.custom_prompt ?? "",
+    ai_mode: job.ai_mode ?? "standard",
+    scan_mode: job.scan_mode ?? "preset_hype",
+    max_clips: job.max_clips ?? DEFAULT_CLIP_OPTIONS.max_clips,
+    enable_captions: job.enable_captions ?? true,
+    lookback_minutes: job.lookback_minutes ?? null,
+    target_duration_range: job.target_duration_range ?? "30-60",
+  });
+}
 
 export async function fetchRecentJobs(limit = 6) {
   return apiFetch<RecentJob[]>(`/v1/jobs?limit=${limit}`);

@@ -1,9 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { AlertCircle, ChevronDown, Loader2 } from "lucide-react";
-import { cancelJob, RecentJob } from "@/lib/api";
+import { cancelJob, RecentJob, retryJob } from "@/lib/api";
 
 interface JobActivityProps {
   jobs: RecentJob[];
@@ -33,18 +32,28 @@ function shortUrl(url: string): string {
   return url.replace(/^https?:\/\/(www\.)?/, "");
 }
 
-function retryHref(job: RecentJob): string {
-  return `/app?url=${encodeURIComponent(job.vod_url)}`;
-}
-
 export function JobActivity({ jobs, focusJobId, onChanged }: JobActivityProps) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
+  const [retrying, setRetrying] = useState<string | null>(null);
 
   const active = jobs.filter((j) => j.status === "queued" || j.status === "running");
   const failed = jobs.find((j) => j.id === focusJobId && j.status === "failed");
   const past = jobs.filter((j) => !active.includes(j) && j !== failed);
   if (jobs.length === 0) return null;
+
+  async function handleRetry(job: RecentJob) {
+    setError("");
+    setRetrying(job.id);
+    try {
+      const next = await retryJob(job);
+      // A full load, so the page picks up the new run's filter
+      window.location.assign(`/clips?job_id=${next.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start this run again");
+      setRetrying(null);
+    }
+  }
 
   async function handleCancel(jobId: string) {
     setError("");
@@ -93,6 +102,7 @@ export function JobActivity({ jobs, focusJobId, onChanged }: JobActivityProps) {
             />
           </div>
           <p className="mt-3 text-xs text-text-muted">
+            <span className="font-mono text-text-secondary">{job.progress_percent}%</span> done.
             This usually takes a few minutes. You can leave this page and come back.
           </p>
         </div>
@@ -111,12 +121,15 @@ export function JobActivity({ jobs, focusJobId, onChanged }: JobActivityProps) {
               </p>
             </div>
           </div>
-          <Link
-            href={retryHref(failed)}
-            className="inline-flex h-11 shrink-0 items-center rounded-[10px] bg-accent px-4 text-xs font-semibold text-bg"
+          <button
+            type="button"
+            onClick={() => handleRetry(failed)}
+            disabled={retrying !== null}
+            className="inline-flex h-11 shrink-0 items-center gap-2 rounded-[10px] bg-accent px-4 text-xs font-semibold text-bg disabled:opacity-60"
           >
+            {retrying === failed.id && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             Try again
-          </Link>
+          </button>
         </div>
       )}
 
@@ -141,13 +154,24 @@ export function JobActivity({ jobs, focusJobId, onChanged }: JobActivityProps) {
                       {STATUS_LABELS[job.status]} · {new Date(job.created_at).toLocaleString()}
                     </p>
                   </div>
-                  {/* Plain links so the page reloads with the new filter */}
-                  <a
-                    href={job.status === "completed" ? `/clips?job_id=${job.id}` : retryHref(job)}
-                    className="shrink-0 font-semibold text-accent hover:underline"
-                  >
-                    {job.status === "completed" ? "View clips" : "Try again"}
-                  </a>
+                  {/* A plain link so the page reloads with the new filter */}
+                  {job.status === "completed" ? (
+                    <a
+                      href={`/clips?job_id=${job.id}`}
+                      className="shrink-0 font-semibold text-accent hover:underline"
+                    >
+                      View clips
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleRetry(job)}
+                      disabled={retrying !== null}
+                      className="h-11 shrink-0 font-semibold text-accent hover:underline disabled:opacity-60"
+                    >
+                      {retrying === job.id ? "Starting..." : "Try again"}
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
