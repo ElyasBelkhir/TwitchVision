@@ -771,7 +771,7 @@ def extract_audio_mp3(
         "-b:a", "32k",
         str(output_path),
     ])
-    timeout_sec = 90 if duration is not None else 300
+    timeout_sec = 90 if duration is not None and duration <= 300 else 900
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
     if result.returncode != 0:
         raise RuntimeError(f"FFmpeg audio extraction failed: {result.stderr[-500:]}")

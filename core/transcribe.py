@@ -40,6 +40,24 @@ class InvalidMediaError(ValueError):
     """Raised when an extracted audio file is empty, corrupt, or rejected by Whisper."""
 
 
+def split_audio(audio_path: Path, chunk_seconds: int) -> List[Path]:
+    """Cut an audio file into consecutive pieces of chunk_seconds."""
+    chunk_dir = audio_path.parent / f"{audio_path.stem}_chunks"
+    chunk_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", str(audio_path),
+        "-f", "segment",
+        "-segment_time", str(chunk_seconds),
+        "-c", "copy",
+        str(chunk_dir / "chunk_%03d.mp3"),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    if res.returncode != 0:
+        raise RuntimeError(f"FFmpeg audio chunking failed: {res.stderr[-400:]}")
+    return sorted(chunk_dir.glob("chunk_*.mp3"))
+
+
 def transcribe_audio_file(
     audio_path: Path,
     offset_seconds: float = 0.0,
@@ -70,22 +88,8 @@ def transcribe_audio_file(
             language=language,
         )
 
-    chunk_dir = audio_path.parent / f"{audio_path.stem}_chunks"
-    chunk_dir.mkdir(parents=True, exist_ok=True)
-    chunk_pattern = chunk_dir / "chunk_%03d.mp3"
     chunk_duration_sec = 2400  # 40 minutes (~9.6 MB at 32kbps mono)
-
-    cmd = [
-        "ffmpeg", "-y",
-        "-i", str(audio_path),
-        "-f", "segment",
-        "-segment_time", str(chunk_duration_sec),
-        "-c", "copy",
-        str(chunk_pattern),
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-    if res.returncode != 0:
-        raise RuntimeError(f"FFmpeg audio chunking failed: {res.stderr[-400:]}")
+    chunks = split_audio(audio_path, chunk_duration_sec)
 
     def _run(item: tuple[int, Path]) -> List[TranscriptSegment]:
         idx, chunk = item
@@ -101,7 +105,7 @@ def transcribe_audio_file(
             chunk.unlink(missing_ok=True)
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        results = list(pool.map(_run, enumerate(sorted(chunk_dir.glob("chunk_*.mp3")))))
+        results = list(pool.map(_run, enumerate(chunks)))
     return [seg for segs in results for seg in segs]
 
 
