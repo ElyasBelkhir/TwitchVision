@@ -11,7 +11,7 @@ import math
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from google import genai
 from google.genai import types
@@ -252,10 +252,21 @@ def discover_candidates_from_map(
     if errors and len(errors) == len(results):
         raise errors[0]
     proposals = [p for r in results if not isinstance(r, Exception) for p in r]
+    return _windows_from_proposals(
+        proposals, vod_duration if vod_duration > 0 else last, max_candidates, target_duration_range
+    )
+
+
+def _windows_from_proposals(
+    proposals: List[_ProposedInterval],
+    limit: float,
+    max_candidates: int,
+    target_duration_range: str,
+) -> List[CandidateWindow]:
+    """Best proposals first, padded, capped in length and without repeats."""
     proposals.sort(key=lambda p: p.match_score, reverse=True)
 
     cap = max_window_sec(target_duration_range)
-    limit = vod_duration if vod_duration > 0 else last
     windows: List[CandidateWindow] = []
     for item in proposals:
         # Leave room either side so the judge, who sees the video, can pick the exact cut
@@ -280,6 +291,159 @@ def discover_candidates_from_map(
     return windows
 
 
+class _HeardMoment(BaseModel):
+    start: str
+    end: str
+    payoff: str = ""
+    match_score: float = 5.0
+    reason: str
+
+
+class _HeardResponse(BaseModel):
+    moments: List[_HeardMoment]
+
+
+def _parse_clock(value: str) -> Optional[float]:
+    """"MM:SS", "H:MM:SS" or plain seconds."""
+    total = 0.0
+    try:
+        for part in value.strip().strip("[]").split(":"):
+            total = total * 60.0 + float(part)
+    except ValueError:
+        return None
+    return total
+
+
+def _clock(seconds: float) -> str:
+    mins, secs = divmod(int(max(0.0, seconds)), 60)
+    return f"{mins:02d}:{secs:02d}"
+
+
+def _listen_to_slice(
+    client: genai.Client,
+    path: Path,
+    offset: float,
+    hype_moments: List[HypeMoment],
+    length: float,
+    intent: str,
+    limit: int,
+    target_duration_range: str,
+    video_context: str,
+) -> List[_ProposedInterval]:
+    spikes = [m for m in hype_moments if offset <= m.peak_time < offset + length]
+    spikes = sorted(spikes, key=lambda m: m.composite_score, reverse=True)[:30]
+    chat = "\n".join(
+        f"{_clock(m.peak_time - offset)} viewers reacted"
+        + (f": {' | '.join(m.sample_messages)}" if m.sample_messages else "")
+        for m in sorted(spikes, key=lambda m: m.peak_time)
+    )
+    prompt = f"""You are an expert short-form video editor finding moments to clip for TikTok, Reels and Shorts.
+{video_context}
+The audio attached is one part of the video.
+
+WHAT TO FIND:
+{intent}
+
+CHAT REACTIONS (they come 5 to 15 seconds after whatever caused them):
+{chat or 'none'}
+
+INSTRUCTIONS:
+1. Listen to all of it. Propose up to {limit} separate moments. Fewer, or none, is right when little fits.
+2. Each one must make sense on its own: start where the setup begins and end after the payoff and \
+reaction. Aim for {target_duration_range} seconds.
+3. start, end and payoff are times within this audio, written MM:SS.
+4. match_score is 0 to 10 for how well it fits WHAT TO FIND. reason: one sentence on what happens.
+"""
+    uploaded = client.files.upload(file=str(path))
+    try:
+        while getattr(uploaded.state, "name", "") == "PROCESSING":
+            time.sleep(1.0)
+            uploaded = client.files.get(name=uploaded.name)
+        for attempt in range(3):
+            try:
+                response = _generate_with_fallback(
+                    client=client,
+                    primary_model=get_settings().GEMINI_STANDARD_MODEL,
+                    contents=[uploaded, prompt],
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=_HeardResponse,
+                        temperature=0.2,
+                    ),
+                )
+                break
+            except Exception as exc:
+                # Free allowances refill every minute
+                if attempt == 2 or "429" not in str(exc):
+                    raise
+                time.sleep(45.0)
+    finally:
+        try:
+            client.files.delete(name=uploaded.name)
+        except Exception:
+            pass
+
+    out: List[_ProposedInterval] = []
+    for m in _HeardResponse.model_validate_json(response.text).moments:
+        start, end = _parse_clock(m.start), _parse_clock(m.end)
+        if start is None or end is None or end <= start or start >= length:
+            continue
+        payoff = _parse_clock(m.payoff) if m.payoff else None
+        out.append(
+            _ProposedInterval(
+                start_time=offset + start,
+                end_time=offset + min(end, length),
+                payoff_time=offset + payoff if payoff is not None else 0.0,
+                match_score=m.match_score,
+                reason=m.reason,
+            )
+        )
+    return out
+
+
+def discover_candidates_from_audio(
+    slices: List[Tuple[Path, float]],
+    slice_seconds: float,
+    hype_moments: List[HypeMoment],
+    vod_duration: float,
+    preset: PromptPreset,
+    custom_prompt: str = "",
+    max_candidates: int = 10,
+    target_duration_range: str = "30-60",
+    video_context: str = "",
+) -> List[CandidateWindow]:
+    """
+    Find moments by having Gemini listen to the whole video, slice by slice. Used when a long
+    video can't be transcribed within the transcription allowance.
+    """
+    settings = get_settings()
+    if not settings.GEMINI_API_KEY:
+        raise ValueError("GEMINI_API_KEY is not configured")
+    intent = build_intent_prompt(preset, custom_prompt)
+    per_slice = max(5, math.ceil(max_candidates * 1.5 / max(1, len(slices))))
+    client = genai.Client(api_key=settings.GEMINI_API_KEY)
+
+    def _run(item):
+        path, offset = item
+        try:
+            return _listen_to_slice(
+                client, path, offset, hype_moments, slice_seconds, intent, per_slice,
+                target_duration_range, video_context,
+            )
+        except Exception as exc:
+            logger.warning("Listening failed for the slice at %.0fs: %s", offset, exc)
+            return exc
+
+    # Two at a time: a slice is about 58k tokens, and free allowances are counted per minute
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(_run, slices))
+    errors = [r for r in results if isinstance(r, Exception)]
+    if errors and len(errors) == len(results):
+        raise errors[0]
+    proposals = [p for r in results if not isinstance(r, Exception) for p in r]
+    return _windows_from_proposals(proposals, vod_duration, max_candidates, target_duration_range)
+
+
 class _TriageResponse(BaseModel):
     selected_ids: List[int]
 
@@ -296,6 +460,9 @@ def triage_candidates_by_transcript(
     """
     if len(candidates) <= top_k:
         return candidates
+    # Nothing transcribed yet: keep the order they were found in (strongest first)
+    if not any((c.transcript_text or "").strip() for c in candidates):
+        return candidates[:top_k]
 
     settings = get_settings()
     if not settings.GEMINI_API_KEY:
@@ -496,6 +663,20 @@ def _resolve_trim(
     return abs_start, min(cand.end_time, max(abs_start + 1.0, abs_end))
 
 
+def attach_words(clip: RankedClip, cand: CandidateWindow, target_duration_range: str) -> None:
+    """Give a chosen clip its caption words, and move its cuts onto sentence edges."""
+    if clip.words or not cand.words:
+        return
+    min_d, max_d = _parse_duration_bounds(target_duration_range)
+    start, end = snap_trim_to_words(
+        cand.words, clip.start_time, clip.end_time,
+        min_dur=min(min_d, cand.end_time - cand.start_time), max_dur=max_d + 4.0,
+    )
+    clip.start_time = max(cand.start_time, start)
+    clip.end_time = min(cand.end_time, max(clip.start_time + 1.0, end))
+    clip.words = [w for w in cand.words if clip.start_time - 0.1 <= w.start <= clip.end_time + 0.1]
+
+
 def _webcam_from_eval(item: _SingleClipEvalSchema) -> WebcamRegion:
     """Gemini boxes are [ymin, xmin, ymax, xmax] on a 0-1000 grid."""
     box = item.webcam_box_2d
@@ -544,7 +725,9 @@ def _verify_single_candidate(
             )
         else:
             text = (cand.transcript_text or "").strip()[:1500]
-            speech_ctx = f'Speech transcript: "{text}"' if text else "Speech transcript: (no speech detected)"
+            speech_ctx = (
+                f'Speech transcript: "{text}"' if text else "Speech: not transcribed, so rely on what you hear."
+            )
 
         prompt = f"""You are a ruthless TikTok/Shorts editor judging THIS SINGLE stretch of video.
 {video_context}
@@ -642,6 +825,7 @@ def verify_and_rank_clips(
     target_duration_range: str = "30-60",
     max_clips: int = 3,
     video_context: str = "",
+    add_words: Optional[Callable[[List[CandidateWindow]], List[CandidateWindow]]] = None,
 ) -> List[RankedClip]:
     """
     Stage 3: Evaluate each 360p proxy clip in isolated parallel calls so
@@ -696,6 +880,12 @@ def verify_and_rank_clips(
         contenders.sort(key=lambda r: rank_score(r, custom_prompt), reverse=True)
         cand_by_id = {c.candidate_id: c for c in candidates}
         finalists = [cand_by_id[r.candidate_id] for r in contenders[: min(4, max_clips + 1)]]
+        if finalists and add_words:
+            # Only the finalists are transcribed, to spare the transcription allowance
+            usable = add_words(finalists)
+            unusable = {c.candidate_id for c in finalists} - {c.candidate_id for c in usable}
+            ranked = [r for r in ranked if r.candidate_id not in unusable]
+            finalists = usable
         if finalists:
             second_look, _ = _judge(finalists, pro_model)
             replaced = {r.candidate_id: r for r in second_look}

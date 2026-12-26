@@ -42,6 +42,8 @@ from core.models import (
     VodMetadata,
 )
 from core.ranker import (
+    attach_words,
+    discover_candidates_from_audio,
     discover_candidates_from_map,
     is_custom_search,
     max_window_sec,
@@ -52,9 +54,18 @@ from core.ranker import (
     verify_and_rank_clips,
 )
 from core.render import render_vertical_clip
-from core.transcribe import InvalidMediaError, transcribe_audio_file
+from core.transcribe import (
+    InvalidMediaError,
+    TranscriptionQuotaError,
+    split_audio,
+    transcribe_audio_file,
+)
 
 logger = logging.getLogger(__name__)
+
+# Longer than this, a video is listened to by Gemini instead of transcribed in full
+FULL_TRANSCRIBE_MAX_SEC = 1500.0
+LISTEN_SLICE_SEC = 1800
 
 ProgressCallback = Callable[[PipelineProgress], None]
 
@@ -98,6 +109,8 @@ def _transcribe_window(source: str, audio_out: Path, start: float, duration: flo
     try:
         audio = extract_audio_mp3(source, audio_out, start_time=start, duration=duration)
         return transcribe_audio_file(audio, offset_seconds=start)
+    except TranscriptionQuotaError:
+        raise
     except (InvalidMediaError, RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
         logger.warning("Could not transcribe %.1fs-%.1fs: %s", start, start + duration, exc)
         audio_out.unlink(missing_ok=True)
@@ -202,25 +215,29 @@ def run_clipping_pipeline(
             if vtt_path:
                 segments = parse_vtt_subtitles(vtt_path)
 
-        # Without chat spikes or a replay graph, the only way to find moments is to read everything
+        # Without chat spikes or a replay graph, the only way to find moments is to go through it all
         if is_freeform or not hype_moments:
+            audio_src = meta.audio_url or meta.hls_low_url
+            full_audio = None
             if not segments:
-                _emit(progress_cb, "transcribe", 40, "Extracting audio and transcribing via Groq Whisper...")
-                audio_src = meta.audio_url or meta.hls_low_url
                 if not audio_src:
                     raise RuntimeError("No audio or HLS stream URL found for VOD")
+                _emit(progress_cb, "transcribe", 40, "Extracting the audio...")
                 full_audio = extract_audio_mp3(
                     audio_src,
                     work_dir / "full_audio.mp3",
                     start_time=start_offset if start_offset > 0 else None,
                     duration=(effective_end - start_offset) if start_offset > 0 else None,
                 )
-                segments = transcribe_audio_file(full_audio, offset_seconds=start_offset)
-                transcript_covers_video = start_offset == 0
+                if effective_end - start_offset <= FULL_TRANSCRIBE_MAX_SEC:
+                    try:
+                        segments = transcribe_audio_file(full_audio, offset_seconds=start_offset)
+                        transcript_covers_video = start_offset == 0
+                    except TranscriptionQuotaError as exc:
+                        logger.warning("Transcription allowance used up, listening instead: %s", exc)
 
-            _emit(progress_cb, "discover", 55, "Reading the whole video for matching moments...")
-            candidates = discover_candidates_from_map(
-                segments=segments,
+            _emit(progress_cb, "discover", 55, "Going through the whole video for matching moments...")
+            search_args = dict(
                 hype_moments=hype_moments,
                 vod_duration=effective_end,
                 preset=preset,
@@ -229,15 +246,21 @@ def run_clipping_pipeline(
                 target_duration_range=target_duration_range,
                 video_context=video_context,
             )
+            if segments:
+                candidates = discover_candidates_from_map(segments=segments, **search_args)
+            else:
+                slices = [
+                    (path, start_offset + i * LISTEN_SLICE_SEC)
+                    for i, path in enumerate(split_audio(full_audio, LISTEN_SLICE_SEC))
+                ]
+                candidates = discover_candidates_from_audio(slices, LISTEN_SLICE_SEC, **search_args)
             if not candidates and custom_search:
                 raise RuntimeError(
                     "Nothing in this video matched your search. Try describing it another way."
                 )
         else:
-            _emit(progress_cb, "transcribe", 40, "Listening to the moments chat reacted to...")
-            # Fewer than a described search: every window here costs transcription allowance
-            top_moments = hype_moments[: min(12, settings.MAX_CANDIDATE_WINDOWS)]
-            for idx, m in enumerate(top_moments):
+            _emit(progress_cb, "hype", 40, "Picking the moments chat reacted to...")
+            for idx, m in enumerate(hype_moments[: settings.MAX_CANDIDATE_WINDOWS]):
                 win_start, win_end = peak_window(
                     m.peak_time, effective_end, target_duration_range, is_replay_peak=m.message_count == 0
                 )
@@ -254,45 +277,46 @@ def run_clipping_pipeline(
                     )
                 )
 
-        # Word timings drive captions and clean cuts. Transcribe any window that lacks them
-        # (chat-spike windows, and YouTube subtitles, which only time whole lines).
+        # Words we already have (cached transcript or subtitles) cost nothing
         all_words = [w for s in segments for w in s.words]
         for c in candidates:
             c.words = [w for w in all_words if c.start_time - 0.1 <= w.start <= c.end_time + 0.1]
-        missing = [c for c in candidates if not c.words]
-        if missing:
-            from concurrent.futures import ThreadPoolExecutor
+            c.transcript_text = " ".join(w.word for w in c.words) or " ".join(
+                s.text for s in segments if c.start_time <= s.start < c.end_time
+            )
 
-            sources = [s for s in dict.fromkeys((meta.audio_url or meta.hls_low_url, meta.hls_low_url)) if s]
+        # Everything else is transcribed only once it makes the shortlist
+        audio_sources = [s for s in dict.fromkeys((meta.audio_url or meta.hls_low_url, meta.hls_low_url)) if s]
+        unusable_ids: set[int] = set()
+        quota_used_up = False
 
-            def _words_for(c: CandidateWindow):
-                for src in sources:
-                    segs = _transcribe_window(
-                        src, work_dir / f"win_{c.candidate_id}.mp3", c.start_time, c.end_time - c.start_time
-                    )
-                    if segs is not None:
-                        return segs
-                return None
-
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                transcribed = list(pool.map(_words_for, missing))
-                for c, segs in zip(missing, transcribed, strict=True):
-                    if segs is None:
-                        # Muted or unreadable audio: not worth clipping
-                        candidates.remove(c)
-                        continue
-                    c.words = [w for s in segs for w in s.words]
-                    c.transcript_text = " ".join(s.text for s in segs)
-                    if not is_youtube and not is_freeform:
-                        segments.extend(segs)
-            if not candidates:
-                raise RuntimeError("All hype moment audio windows failed or were muted.")
-
-        for c in candidates:
-            if not c.transcript_text:
-                c.transcript_text = " ".join(w.word for w in c.words) or " ".join(
-                    s.text for s in segments if c.start_time <= s.start < c.end_time
-                )
+        def _add_words(cands: List[CandidateWindow]) -> List[CandidateWindow]:
+            """Transcribe any of these that lack word timings. Muted ones are left out of the result."""
+            nonlocal quota_used_up
+            for c in cands:
+                if c.words or c.candidate_id in unusable_ids or quota_used_up:
+                    continue
+                try:
+                    segs = None
+                    for src in audio_sources:
+                        segs = _transcribe_window(
+                            src, work_dir / f"win_{c.candidate_id}.mp3", c.start_time, c.end_time - c.start_time
+                        )
+                        if segs is not None:
+                            break
+                except TranscriptionQuotaError as exc:
+                    # Clips without captions beat no clips
+                    logger.warning("Transcription allowance used up: %s", exc)
+                    quota_used_up = True
+                    continue
+                if segs is None:
+                    unusable_ids.add(c.candidate_id)
+                    continue
+                c.words = [w for s in segs for w in s.words]
+                c.transcript_text = " ".join(s.text for s in segs)
+                if not is_youtube and not is_freeform:
+                    segments.extend(segs)
+            return [c for c in cands if c.candidate_id not in unusable_ids]
 
         # Stage 2.5: Cheap text-only triage to prioritize non-silent, funny/engaging windows
         batch1 = triage_candidates_by_transcript(
@@ -346,6 +370,7 @@ def run_clipping_pipeline(
                 target_duration_range=target_duration_range,
                 max_clips=max_clips,
                 video_context=video_context,
+                add_words=_add_words,
             )
 
         allow_passive = any(
@@ -370,7 +395,23 @@ def run_clipping_pipeline(
             evaluated_all.extend(_verify_batch(batch2[: settings.MAX_MULTIMODAL_CANDIDATES]))
             passing = _passing()
 
-        final_clips = passing[:max_clips]
+        cand_by_id = {c.candidate_id: c for c in candidates}
+
+        def _take(ordered: List[RankedClip]) -> List[RankedClip]:
+            """The first max_clips that have usable audio, each with its caption words."""
+            taken: List[RankedClip] = []
+            for clip in ordered:
+                if len(taken) >= max_clips:
+                    break
+                cand = cand_by_id.get(clip.candidate_id)
+                if cand and not _add_words([cand]):
+                    continue
+                if cand:
+                    attach_words(clip, cand, target_duration_range)
+                taken.append(clip)
+            return taken
+
+        final_clips = _take(passing)
         if not final_clips:
             # Better to hand over the closest thing than nothing, but never something off-request
             close = [
@@ -380,7 +421,7 @@ def run_clipping_pipeline(
                 and (custom_search or allow_passive or not c.is_passive_react)
             ]
             close.sort(key=lambda c: rank_score(c, custom_prompt), reverse=True)
-            final_clips = _distinct(close, max_clips)
+            final_clips = _take(_distinct(close, len(close)))
         if not final_clips and allow_fallback_if_none_pass:
             evaluated_all.sort(key=lambda c: c.overall_score, reverse=True)
             final_clips = evaluated_all[:max_clips]

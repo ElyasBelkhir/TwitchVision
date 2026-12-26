@@ -9,6 +9,7 @@ from groq import APIStatusError, BadRequestError, RateLimitError
 
 from core.models import (
     AIMode,
+    CandidateWindow,
     CaptionStyle,
     HypeMoment,
     PromptPreset,
@@ -187,6 +188,121 @@ def test_pipeline_skips_muted_transcribe_moment_and_continues(tmp_path: Path):
     assert clips[0].clip.candidate_id == 1
     assert clips[0].clip.overall_score == 8.5
     assert report.vod_id == "123456"
+
+
+def test_described_search_on_long_video_listens_instead_of_transcribing(tmp_path: Path):
+    meta = VodMetadata(
+        vod_id="123456",
+        url="https://www.twitch.tv/videos/123456",
+        title="Test VOD",
+        streamer="tester",
+        duration_seconds=3600.0,
+        hls_low_url="https://example.com/360p.m3u8",
+        hls_high_url="https://example.com/1080p.m3u8",
+        audio_url="https://example.com/audio_only.m3u8",
+    )
+    moments = [
+        HypeMoment(
+            start_time=100.0,
+            end_time=130.0,
+            peak_time=115.0,
+            peak_score=9.0,
+            velocity_zscore=5.0,
+            sentiment_score=0.9,
+            chat_velocity=15.0,
+            top_emotes=["OMEGALUL"],
+        ),
+        HypeMoment(
+            start_time=500.0,
+            end_time=530.0,
+            peak_time=515.0,
+            peak_score=8.0,
+            velocity_zscore=4.5,
+            sentiment_score=0.85,
+            chat_velocity=12.0,
+            top_emotes=["KEKW"],
+        ),
+    ]
+
+    def fake_extract_audio(stream_url, output_path, start_time=None, duration=None):
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"ID3" + b"\x00" * 2048)
+        return output_path
+
+    def fake_transcribe(audio_path, offset_seconds=0.0, language="en"):
+        if offset_seconds < 200.0:
+            raise InvalidMediaError("muted segment")
+        return [
+            TranscriptSegment(
+                start=offset_seconds,
+                end=offset_seconds + 20.0,
+                text="insane clutch",
+                words=[TranscriptWord(word="insane", start=offset_seconds + 1.0, end=offset_seconds + 1.5)],
+            )
+        ]
+
+    def fake_extract_hls(stream_url, output_path, start_time, duration, reencode_low_res=False):
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"MP4" + b"\x00" * 2048)
+        return output_path
+
+    def fake_verify(candidates, **_kwargs):
+        return [
+            RankedClip(
+                candidate_id=c.candidate_id,
+                start_time=c.start_time,
+                end_time=c.start_time + 20.0,
+                title="Insane Clutch",
+                hook_text="INSANE CLUTCH",
+                overall_score=8.5,
+                confidence=90.0,
+                reason="Great moment",
+                preset_match=True,
+                intent_match_score=8.0,
+                standalone_approved=True,
+                words=c.words,
+            )
+            for c in candidates
+        ]
+
+    def fake_render(source_video_path, output_path, **_kwargs):
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"RENDERED" + b"\x00" * 2048)
+        thumb_path = output_path.with_suffix(".jpg")
+        thumb_path.write_bytes(b"JPG" + b"\x00" * 128)
+        return output_path, thumb_path
+
+    heard = [CandidateWindow(candidate_id=0, start_time=500.0, end_time=545.0, reason="rage")]
+
+    with (
+        patch("core.pipeline.fetch_vod_metadata", return_value=meta),
+        patch("core.pipeline.download_chat_only", return_value=tmp_path / "chat.json"),
+        patch("core.pipeline.fetch_channel_emotes", return_value=set()),
+        patch("core.pipeline.analyze_chat_hype", return_value=([], moments)),
+        patch("core.pipeline.extract_audio_mp3", side_effect=fake_extract_audio),
+        patch("core.pipeline.split_audio", return_value=[tmp_path / "a.mp3", tmp_path / "b.mp3"]),
+        patch("core.pipeline.discover_candidates_from_audio", return_value=heard) as listen,
+        patch("core.pipeline.transcribe_audio_file", side_effect=TranscriptionQuotaError("used up")) as groq,
+        patch("core.pipeline.extract_hls_segment", side_effect=fake_extract_hls),
+        patch("core.pipeline.verify_and_rank_clips", side_effect=fake_verify),
+        patch("core.pipeline.render_vertical_clip", side_effect=fake_render),
+    ):
+        _meta_out, clips, _segs, report = run_clipping_pipeline(
+            vod_url_or_id="https://www.twitch.tv/videos/123456",
+            output_dir=tmp_path / "out",
+            preset=PromptPreset.FUNNIEST,
+            custom_prompt="he rages at chat",
+            ai_mode=AIMode.STANDARD,
+            max_clips=1,
+            caption_style=CaptionStyle.NONE,
+        )
+
+    assert [path_offset[1] for path_offset in listen.call_args.args[0]] == [0.0, 1800.0]
+    # An hour of audio is never sent to Groq, and a used-up allowance still gives a clip
+    assert groq.call_count == 1
+    assert groq.call_args.args[0].name.startswith("win_")
+    assert len(clips) == 1
+    assert not report.transcript_covers_video
 
 
 @pytest.mark.parametrize("status", [413, 429])
