@@ -10,6 +10,7 @@ import json
 import logging
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, List, Optional
 
@@ -66,6 +67,8 @@ logger = logging.getLogger(__name__)
 # Longer than this, a video is listened to by Gemini instead of transcribed in full
 FULL_TRANSCRIBE_MAX_SEC = 1500.0
 LISTEN_SLICE_SEC = 1800
+# Clips encoded at once; each 1080p encode also uses several cores itself
+PARALLEL_RENDERS = 3
 
 ProgressCallback = Callable[[PipelineProgress], None]
 
@@ -336,8 +339,6 @@ def run_clipping_pipeline(
         def _verify_batch(batch: List[CandidateWindow]) -> List[RankedClip]:
             if not batch:
                 return []
-            from concurrent.futures import ThreadPoolExecutor
-
             max_proxy = max_window_sec(target_duration_range)
 
             def _fetch_proxy(c: CandidateWindow) -> bool:
@@ -486,34 +487,30 @@ def run_clipping_pipeline(
         # Stage 4: Render final clips that passed quality gate
         _emit(progress_cb, "render", 88, f"Rendering {len(final_clips)} vertical 1080p clips...")
         high_url = meta.hls_high_url or meta.hls_low_url
-        results: List[ClipResult] = []
-
-        for clip in final_clips:
-            dur = max(10.0, clip.end_time - clip.start_time)
-            hq_seg = work_dir / f"hq_{clip.rank}.mp4"
-            extract_hls_segment(high_url, hq_seg, clip.start_time, dur, reencode_low_res=False)
-
+        def _render(clip: RankedClip) -> ClipResult:
             out_mp4 = out_dir / f"vod_{meta.vod_id}_clip_{clip.rank}_score_{clip.overall_score:.1f}.mp4"
             effective_style = caption_style if enable_captions else CaptionStyle.NONE
+            # Straight from the stream in one encode, without cutting a local copy first
             mp4_path, thumb_path = render_vertical_clip(
-                source_video_path=hq_seg,
+                source_video_path=high_url,
                 output_path=out_mp4,
                 clip=clip,
-                start_offset_in_source=0.0,
+                start_offset_in_source=clip.start_time,
                 watermark_text=watermark_text,
                 enable_captions=enable_captions,
                 caption_style=effective_style,
                 show_hook_banner=show_hook_banner,
             )
-            results.append(
-                ClipResult(
-                    clip=clip,
-                    local_path=str(mp4_path),
-                    thumbnail_path=str(thumb_path) if thumb_path else None,
-                    duration_seconds=dur,
-                    file_size_bytes=mp4_path.stat().st_size,
-                )
+            return ClipResult(
+                clip=clip,
+                local_path=str(mp4_path),
+                thumbnail_path=str(thumb_path) if thumb_path else None,
+                duration_seconds=max(10.0, clip.end_time - clip.start_time),
+                file_size_bytes=mp4_path.stat().st_size,
             )
+
+        with ThreadPoolExecutor(max_workers=PARALLEL_RENDERS) as pool:
+            results: List[ClipResult] = list(pool.map(_render, final_clips))
 
         if not results:
             if custom_search:

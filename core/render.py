@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from core.config import get_settings
+from core.ingest import ffmpeg_input_timeout_args
 from core.models import CaptionStyle, RankedClip, TranscriptWord, WebcamQuadrant, WebcamRegion
 
 _ASS_STYLE_LINES = {
@@ -26,7 +27,7 @@ _ASS_STYLE_LINES = {
 }
 
 
-def get_video_dimensions(video_path: Path) -> Tuple[int, int]:
+def get_video_dimensions(video_path: Path | str) -> Tuple[int, int]:
     """Probe source video width and height via ffprobe."""
     cmd = [
         "ffprobe", "-v", "error",
@@ -192,8 +193,9 @@ def build_video_filter(
     ):
         chain = (
             f"[0:v]split=2[vbg][vfg];"
-            f"[vbg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,"
-            f"crop={out_w}:{out_h},boxblur=20:5[bg];"
+            # Blurred at quarter size and scaled back up: it looks the same and is far cheaper
+            f"[vbg]scale={out_w // 4}:{out_h // 4}:force_original_aspect_ratio=increase,"
+            f"crop={out_w // 4}:{out_h // 4},boxblur=5:5,scale={out_w}:{out_h},setsar=1[bg];"
             f"[vfg]scale={out_w}:-2[fg];"
             f"[bg][fg]overlay=(W-w)/2:(H-h)/2[vbase]"
         )
@@ -309,7 +311,7 @@ def verify_rendered_clip(mp4_path: Path) -> dict:
 
 
 def render_vertical_clip(
-    source_video_path: Path,
+    source_video_path: Path | str,
     output_path: Path,
     clip: RankedClip,
     start_offset_in_source: float = 0.0,
@@ -321,7 +323,8 @@ def render_vertical_clip(
     layout_mode: str = "cam_game",
 ) -> Tuple[Path, Optional[Path]]:
     """
-    Render vertical 1080x1920 clip + JPEG thumbnail from a source segment.
+    Render vertical 1080x1920 clip + JPEG thumbnail. The source is a local file or a stream URL,
+    read from start_offset_in_source.
     """
     settings = get_settings()
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -361,6 +364,7 @@ def render_vertical_clip(
 
     cmd = [
         "ffmpeg", "-y",
+        *ffmpeg_input_timeout_args(str(source_video_path)),
         "-ss", f"{max(0.0, start_offset_in_source):.3f}",
         "-i", str(source_video_path),
         "-t", f"{duration:.3f}",
@@ -378,7 +382,7 @@ def render_vertical_clip(
         str(output_path),
     ]
 
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=480)
     if ass_path and ass_path.exists():
         ass_path.unlink(missing_ok=True)
 
