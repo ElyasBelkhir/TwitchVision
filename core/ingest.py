@@ -6,11 +6,13 @@ Stage 0 & Partial Fetch Ingestion:
 """
 import html
 import json
+import logging
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qs, urlparse
@@ -19,7 +21,10 @@ import httpx
 
 from core.models import TranscriptSegment, VodMetadata
 
+logger = logging.getLogger(__name__)
+
 TWITCH_PUBLIC_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
+CHAT_PAGE_ATTEMPTS = 4
 TWITCH_GQL_CHAT_HASH = "b70a3591ff0f4e0313d126c6a1502d79a1c02baebb288227c582044aa76adf6a"
 
 
@@ -558,53 +563,66 @@ def _pick_audio_url(formats: list) -> Optional[str]:
     return _pick_format_url(formats, max_height=360, target_height=160)
 
 
+def _fetch_chat_page(client: httpx.Client, vod_id: str, offset: int) -> list:
+    """One page of chat messages around `offset`. Retries, then raises if Twitch keeps refusing."""
+    body = [
+        {
+            "operationName": "VideoCommentsByOffsetOrCursor",
+            "variables": {"videoID": vod_id, "contentOffsetSeconds": offset},
+            "extensions": {"persistedQuery": {"version": 1, "sha256Hash": TWITCH_GQL_CHAT_HASH}},
+        }
+    ]
+    problem = ""
+    for attempt in range(CHAT_PAGE_ATTEMPTS):
+        if attempt:
+            time.sleep(2 ** (attempt - 1))
+        try:
+            resp = client.post("https://gql.twitch.tv/gql", json=body)
+            if resp.status_code != 200:
+                problem = f"status {resp.status_code}"
+                continue
+            answer = resp.json()[0]
+            video = (answer.get("data") or {}).get("video")
+            comments = (video or {}).get("comments")
+            if comments is None:
+                if not answer.get("errors"):
+                    return []
+                problem = str(answer["errors"][0].get("message"))[:100]
+                continue
+            return comments.get("edges") or []
+        except (httpx.HTTPError, ValueError) as exc:
+            problem = type(exc).__name__
+    raise VodAccessError(f"Twitch chat stopped answering: {problem}")
+
+
 def _fetch_chat_slice(
     client: httpx.Client,
     vod_id: str,
     start_sec: float,
     end_sec: float,
-    max_pages: int = 300,
+    max_pages: int = 4000,
 ) -> list:
     """Fetch chat messages in [start_sec, end_sec) using contentOffsetSeconds pagination."""
-    slice_nodes = []
+    slice_nodes: list = []
     offset = max(0, int(start_sec))
-    seen_ids = set()
+    seen_ids: set = set()
 
     for _ in range(max_pages):
-        resp = client.post(
-            "https://gql.twitch.tv/gql",
-            json=[
-                {
-                    "operationName": "VideoCommentsByOffsetOrCursor",
-                    "variables": {"videoID": vod_id, "contentOffsetSeconds": offset},
-                    "extensions": {
-                        "persistedQuery": {
-                            "version": 1,
-                            "sha256Hash": TWITCH_GQL_CHAT_HASH,
-                        }
-                    },
-                }
-            ],
-        )
-        if resp.status_code != 200:
+        try:
+            edges = _fetch_chat_page(client, vod_id, offset)
+        except VodAccessError as exc:
+            logger.warning("Chat from %ds to %ds is missing from %ds on: %s", start_sec, end_sec, offset, exc)
             break
-
-        video = (resp.json()[0].get("data") or {}).get("video")
-        if not video:
-            break
-
-        comments_obj = video.get("comments") or {}
-        edges = comments_obj.get("edges") or []
         if not edges:
             break
 
-        last_ts = offset
-        reached_end = False
+        # Twitch's "has next page" flag is sometimes false in the middle of a video, so it is ignored
+        last_ts = -1
         for edge in edges:
             node = edge.get("node") or {}
             msg_ts = float(node.get("contentOffsetSeconds") or 0)
+            last_ts = max(last_ts, int(msg_ts))
             if msg_ts >= end_sec:
-                reached_end = True
                 break
             msg_id = node.get("id")
             if msg_id and msg_id not in seen_ids:
@@ -612,19 +630,10 @@ def _fetch_chat_slice(
                 slice_nodes.append(node)
             elif not msg_id:
                 slice_nodes.append(node)
-            last_ts = max(last_ts, int(msg_ts))
 
-        if reached_end:
+        offset = last_ts + 1 if last_ts >= offset else offset + 30
+        if offset >= end_sec:
             break
-
-        page_info = comments_obj.get("pageInfo") or {}
-        if not page_info.get("hasNextPage"):
-            break
-
-        next_offset = last_ts + 1 if last_ts >= offset else offset + 30
-        if next_offset >= end_sec:
-            break
-        offset = next_offset
 
     return slice_nodes
 
@@ -654,7 +663,7 @@ def download_chat_only(
         headers["Authorization"] = f"OAuth {token.removeprefix('oauth:')}"
 
     total_sec = vod_duration if vod_duration > 0 else 14400.0
-    slice_len = 1800.0  # 30-minute slices
+    slice_len = 600.0  # short slices, so one that fails leaves a small hole
     slices = []
     cur = max(0.0, start_offset_sec)
     while cur < total_sec:
@@ -668,7 +677,7 @@ def download_chat_only(
         with httpx.Client(timeout=20.0, headers=headers) as client:
             return _fetch_chat_slice(client, vod_id, bounds[0], bounds[1])
 
-    with ThreadPoolExecutor(max_workers=min(8, max(1, len(slices)))) as pool:
+    with ThreadPoolExecutor(max_workers=min(12, max(1, len(slices)))) as pool:
         for batch in pool.map(run_slice, slices):
             for node in batch:
                 nid = node.get("id")
@@ -684,6 +693,10 @@ def download_chat_only(
         )
 
     all_nodes.sort(key=lambda n: float(n.get("contentOffsetSeconds") or 0))
+    # In the worker's log, so a partly read chat is visible
+    minutes = {int(float(n.get("contentOffsetSeconds") or 0) // 60) for n in all_nodes}
+    total_min = max(1, int((total_sec - max(0.0, start_offset_sec)) // 60))
+    print(f"Chat: {len(all_nodes)} messages, in {min(len(minutes), total_min)} of {total_min} minutes")
     out_path = work_dir / f"{vod_id}_chat.json"
     out_path.write_text(json.dumps(all_nodes), encoding="utf-8")
     return out_path
