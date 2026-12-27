@@ -41,6 +41,23 @@ worker_image = (
 FULL_TRANSCRIPT_NAME = "transcript_full.json"
 
 
+def _run_call(coro) -> None:
+    """
+    Run one worker call on its own event loop. Modal reuses warm containers, and a pooled database
+    connection only works on the loop that opened it, so the pool is emptied before the loop ends.
+    """
+
+    async def _main() -> None:
+        from api.db import engine
+
+        try:
+            await coro
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_main())
+
+
 async def _run_job_async(job_id: str) -> None:
     from sqlalchemy import select
 
@@ -303,7 +320,7 @@ async def _run_job_async(job_id: str) -> None:
 )
 def process_vod_job(job_id: str) -> None:
     """Modal entrypoint executed asynchronously per VOD job."""
-    asyncio.run(_run_job_async(job_id))
+    _run_call(_run_job_async(job_id))
 
 
 async def _finish_rerender(
@@ -483,7 +500,7 @@ def rerender_clip_job(
     render_id: str | None = None,
 ) -> None:
     """Modal entrypoint to trim & re-render an existing clip."""
-    asyncio.run(
+    _run_call(
         _run_rerender_async(
             clip_id,
             start_time,
