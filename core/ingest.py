@@ -701,7 +701,7 @@ def _find_chat_file(work_dir: Path, vod_id: str) -> Optional[Path]:
     return direct[0] if direct else None
 
 
-def _ffmpeg_input_timeout_args(stream_url: str) -> list[str]:
+def ffmpeg_input_timeout_args(stream_url: str) -> list[str]:
     """Return FFmpeg HTTP socket timeout flags for remote URLs."""
     if stream_url.startswith(("http://", "https://")):
         return ["-rw_timeout", "15000000"]
@@ -721,7 +721,7 @@ def extract_hls_segment(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         "ffmpeg", "-y",
-        *_ffmpeg_input_timeout_args(stream_url),
+        *ffmpeg_input_timeout_args(stream_url),
         "-ss", f"{max(0.0, start_time):.3f}",
         "-i", stream_url,
         "-t", f"{duration:.3f}",
@@ -757,7 +757,7 @@ def extract_audio_mp3(
     Extract lightweight 16kHz mono MP3 audio (optimal for Groq Whisper Turbo & VAD).
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    cmd = ["ffmpeg", "-y", *_ffmpeg_input_timeout_args(stream_url)]
+    cmd = ["ffmpeg", "-y", *ffmpeg_input_timeout_args(stream_url)]
     if start_time is not None:
         cmd.extend(["-ss", f"{max(0.0, start_time):.3f}"])
     cmd.extend(["-i", stream_url])
