@@ -460,6 +460,14 @@ def run_clipping_pipeline(
                 )
             )
 
+        # The only record of why moments were turned down: the report file doesn't outlive the worker
+        print(f"Judged {len(evaluated_all)} of {len(candidates)} moments, {len(passing)} passed")
+        for r in evaluated_all:
+            print(
+                f"  {r.start_time:.0f}-{r.end_time:.0f}s score={r.overall_score} confidence={r.confidence} "
+                f"stands_alone={r.standalone_approved} passive={r.is_passive_react}"
+            )
+
         avg_score = (
             sum(c.overall_score for c in final_clips) / len(final_clips) if final_clips else 0.0
         )
