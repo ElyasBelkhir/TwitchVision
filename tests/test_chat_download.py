@@ -1,8 +1,9 @@
+import json
 from unittest.mock import MagicMock, patch
 
 import httpx
 
-from core.ingest import _fetch_chat_slice
+from core.ingest import _fetch_chat_slice, download_chat_only
 
 
 def _reply(times, status=200):
@@ -41,3 +42,14 @@ def test_a_part_that_keeps_failing_keeps_what_was_read():
     new_client = _clients([_reply([1, 5])] + [_reply([], status=403)] * 4)
     with patch("core.ingest.time.sleep"):
         assert len(_fetch_chat_slice(new_client, "1", 0, 600)) == 2
+
+
+def test_a_server_answered_only_at_round_offsets_still_reads_the_whole_video(tmp_path):
+    def page(client, vod_id, offset):
+        if offset % 30:
+            return [], "{}"
+        return [{"node": {"id": str(offset), "contentOffsetSeconds": offset}}], ""
+
+    with patch("core.ingest._fetch_chat_page", side_effect=page):
+        path = download_chat_only("1", tmp_path, vod_duration=3600)
+    assert len(json.loads(path.read_text())) == 120
