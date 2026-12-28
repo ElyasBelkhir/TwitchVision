@@ -74,7 +74,6 @@ export default function CreatePage() {
   const [preview, setPreview] = useState<VodPreviewResponse | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [chatPercent, setChatPercent] = useState<number | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -166,12 +165,11 @@ export default function CreatePage() {
         enable_captions: enableCaptions,
         lookback_minutes: lookbackMinutes,
         target_duration_range: targetDurationRange,
-      }, setChatPercent);
+      });
       router.push(`/clips?job_id=${job.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong. Please try again.");
       setSubmitting(false);
-      setChatPercent(null);
     }
   }
 
@@ -234,13 +232,7 @@ export default function CreatePage() {
               className="inline-flex h-12 items-center justify-center gap-2 rounded-[12px] bg-accent px-6 text-sm font-semibold text-bg transition hover:bg-accent-hover disabled:opacity-50"
             >
               {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              <span>
-                {!submitting
-                  ? "Find my clips"
-                  : chatPercent !== null && chatPercent < 100
-                    ? `Reading chat ${chatPercent}%`
-                    : "Starting..."}
-              </span>
+              <span>{submitting ? "Starting..." : "Find my clips"}</span>
             </button>
           </div>
 

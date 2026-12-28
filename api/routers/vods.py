@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import List
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,9 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.db import get_db
 from api.models_db import User, VodCache
 from api.routers.auth import get_current_user
-from api.services.chat import MAX_UPLOAD_BYTES, chat_key, pack, parse_upload
 from api.services.credits import estimate_job_credits
-from api.services.storage import R2Storage
 from core.hype import analyze_chat_hype, detect_youtube_heatmap_moments
 from core.ingest import (
     TWITCH_PUBLIC_CLIENT_ID,
@@ -504,23 +502,4 @@ async def preview_vod(
         has_cached_transcript=False,
         estimated_credits=est,
         hype_moments=top_moments,
-    )
-
-
-@router.put("/{video_id}/chat", status_code=204)
-async def upload_chat(video_id: str, request: Request, user: User = Depends(get_current_user)):
-    """Take the chat replay the visitor's browser read, for their next run on this video."""
-    if not video_id.isdigit():
-        raise HTTPException(status_code=400, detail="Not a Twitch video")
-    body = bytearray()
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > MAX_UPLOAD_BYTES:
-            raise HTTPException(status_code=413, detail="Chat is too large")
-    try:
-        await asyncio.to_thread(parse_upload, bytes(body))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    await asyncio.to_thread(
-        R2Storage().upload_bytes, pack(video_id, bytes(body)), chat_key(user.id), "application/octet-stream"
     )

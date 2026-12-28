@@ -68,16 +68,6 @@ class R2Storage:
         resp = self._client.get_object(Bucket=self.bucket, Key=r2_key)
         return json.loads(resp["Body"].read().decode("utf-8"))
 
-    def upload_bytes(self, body: bytes, r2_key: str, content_type: str) -> str:
-        if self._client:
-            self._client.put_object(Bucket=self.bucket, Key=r2_key, Body=body, ContentType=content_type)
-        return r2_key
-
-    def download_bytes(self, r2_key: str) -> Optional[bytes]:
-        if not self._client:
-            return None
-        return self._client.get_object(Bucket=self.bucket, Key=r2_key)["Body"].read()
-
     def stream(self, r2_key: str) -> Tuple[Iterator[bytes], int]:
         """The file's bytes in chunks, and its size."""
         if not self._client:

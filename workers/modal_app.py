@@ -63,7 +63,6 @@ async def _run_job_async(job_id: str) -> None:
 
     from api.db import AsyncSessionLocal
     from api.models_db import WATERMARKED_TIERS, Clip, Job, JobStatus, User, VodCache
-    from api.services.chat import chat_key, unpack
     from api.services.credits import estimate_job_credits, refund_credits
     from api.services.storage import R2Storage
     from core.captions import caption_block
@@ -106,15 +105,6 @@ async def _run_job_async(job_id: str) -> None:
             raw_segs = storage.download_json(vod_cache.transcript_r2_key)
             if raw_segs:
                 cached_segments = [TranscriptSegment(**s) for s in raw_segs]
-
-        # Chat the visitor's browser read for this video, if it sent any
-        browser_chat = None
-        if user and storage.enabled:
-            try:
-                stored = storage.download_bytes(chat_key(user.id))
-                browser_chat = unpack(stored, job.vod_id) if stored else None
-            except Exception as exc:
-                print(f"[job={job_id}] No chat from the browser: {type(exc).__name__}")
 
         job_cfg = {
             "id": job.id,
@@ -176,7 +166,6 @@ async def _run_job_async(job_id: str) -> None:
             target_duration_range=job_cfg["target_duration_range"],
             watermark_text=job_cfg["watermark"],
             cached_segments=cached_segments,
-            browser_chat=browser_chat,
             progress_cb=on_progress,
         )
 
