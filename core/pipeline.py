@@ -67,6 +67,7 @@ logger = logging.getLogger(__name__)
 # Longer than this, a video is listened to by Gemini instead of transcribed in full
 FULL_TRANSCRIBE_MAX_SEC = 1500.0
 LISTEN_SLICE_SEC = 1800
+STRONG_REACTION_SCORE = 7.0
 # Clips encoded at once; each 1080p encode also uses several cores itself
 PARALLEL_RENDERS = 3
 
@@ -88,7 +89,8 @@ def _passes_quality_gate(
     if custom_search:
         # The person asked for something specific: matching it matters more than being a banger
         return clip.standalone_approved and clip.intent_match_score >= 6.0 and clip.overall_score >= 4.0
-    if clip.is_passive_react and not allow_passive_react:
+    # Reacting to something is much of what some streamers do: a strong one still counts
+    if clip.is_passive_react and not allow_passive_react and clip.overall_score < STRONG_REACTION_SCORE:
         return False
     return (
         clip.standalone_approved
