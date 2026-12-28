@@ -140,6 +140,7 @@ def run_clipping_pipeline(
     watermark_text: Optional[str] = None,
     output_dir: Optional[Path] = None,
     cached_segments: Optional[List[TranscriptSegment]] = None,
+    browser_chat: Optional[list[dict]] = None,
     oauth_token: Optional[str] = None,
     progress_cb: Optional[ProgressCallback] = None,
 ) -> tuple[VodMetadata, List[ClipResult], List[TranscriptSegment], PipelineEvalReport]:
@@ -187,13 +188,19 @@ def run_clipping_pipeline(
             hype_moments = detect_youtube_heatmap_moments(heatmap, effective_end)
         else:
             try:
-                chat_path = download_chat_only(
-                    meta.vod_id,
-                    work_dir / "chat",
-                    oauth_token=oauth_token,
-                    vod_duration=effective_end,
-                    start_offset_sec=start_offset,
-                )
+                if browser_chat:
+                    chat_path = work_dir / f"{meta.vod_id}_chat.json"
+                    chat_path.write_text(json.dumps(browser_chat), encoding="utf-8")
+                    minutes = {int(n["contentOffsetSeconds"] // 60) for n in browser_chat}
+                    print(f"Chat (from the browser): {len(browser_chat)} messages, in {len(minutes)} minutes")
+                else:
+                    chat_path = download_chat_only(
+                        meta.vod_id,
+                        work_dir / "chat",
+                        oauth_token=oauth_token,
+                        vod_duration=effective_end,
+                        start_offset_sec=start_offset,
+                    )
                 _emit(progress_cb, "hype", 25, "Analyzing Twitch chat emotes and velocity spikes...")
                 extra_emotes = fetch_channel_emotes(meta.channel) if meta.channel else None
                 messages, hype_moments = analyze_chat_hype(

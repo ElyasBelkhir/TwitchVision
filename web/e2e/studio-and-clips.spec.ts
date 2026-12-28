@@ -144,6 +144,9 @@ async function setupApiMocks(page: Page, options?: { startSignedOut?: boolean; j
   let jobStarted = false;
   let pollCount = 0;
 
+  // Chat is read straight from Twitch in the browser; tests don't go there
+  await page.route("https://gql.twitch.tv/**", (route) => route.fulfill({ json: { data: { video: null } } }));
+
   await page.route("**/v1/**", async (route) => {
     const req = route.request();
     const url = req.url();
