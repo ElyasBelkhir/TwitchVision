@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlparse
@@ -564,12 +565,18 @@ def _pick_audio_url(formats: list) -> Optional[str]:
     return _pick_format_url(formats, max_height=360, target_height=160)
 
 
-def _fetch_chat_page(new_client: Callable[[], httpx.Client], vod_id: str, offset: int) -> tuple[list, str]:
-    """
-    One page of chat messages around `offset`, and what Twitch said if the page is empty.
-    Retries, then raises if Twitch keeps refusing. Each request opens its own connection: on the
-    worker, only the first request on a connection got any messages.
-    """
+# Ways of asking for a page of chat. Twitch answers some servers for one and not another.
+CHAT_STYLES = ("saved query", "as a browser", "full query")
+_CHAT_QUERY = (
+    "query($id: ID!, $offset: Int) { video(id: $id) { comments(contentOffsetSeconds: $offset) {"
+    " edges { node { id contentOffsetSeconds commenter { displayName } message { fragments { text } } } } } } }"
+)
+
+
+def _chat_request(vod_id: str, offset: int, style: str) -> tuple[object, dict]:
+    """Body and extra headers for one page of chat."""
+    if style == "full query":
+        return {"query": _CHAT_QUERY, "variables": {"id": vod_id, "offset": offset}}, {}
     body = [
         {
             "operationName": "VideoCommentsByOffsetOrCursor",
@@ -577,17 +584,42 @@ def _fetch_chat_page(new_client: Callable[[], httpx.Client], vod_id: str, offset
             "extensions": {"persistedQuery": {"version": 1, "sha256Hash": TWITCH_GQL_CHAT_HASH}},
         }
     ]
+    if style != "as a browser":
+        return body, {}
+    device = uuid.uuid4().hex
+    return body, {
+        "User-Agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+        ),
+        "Origin": "https://www.twitch.tv",
+        "Referer": "https://www.twitch.tv/",
+        "X-Device-Id": device,
+        "Client-Session-Id": device[:16],
+    }
+
+
+def _fetch_chat_page(
+    new_client: Callable[[], httpx.Client], vod_id: str, offset: int, style: str = CHAT_STYLES[0]
+) -> tuple[list, str]:
+    """
+    One page of chat messages around `offset`, and what Twitch said if the page is empty.
+    Retries, then raises if Twitch keeps refusing. Each request opens its own connection: on the
+    worker, only the first request on a connection got any messages.
+    """
+    body, headers = _chat_request(vod_id, offset, style)
     problem = ""
     for attempt in range(CHAT_PAGE_ATTEMPTS):
         if attempt:
             time.sleep(2 ** (attempt - 1))
         try:
             with new_client() as client:
-                resp = client.post("https://gql.twitch.tv/gql", json=body)
+                resp = client.post("https://gql.twitch.tv/gql", json=body, headers=headers)
             if resp.status_code != 200:
                 problem = f"status {resp.status_code}"
                 continue
-            answer = resp.json()[0]
+            answer = resp.json()
+            answer = answer[0] if isinstance(answer, list) else answer
             video = (answer.get("data") or {}).get("video")
             comments = (video or {}).get("comments")
             if comments is None:
@@ -608,6 +640,7 @@ def _fetch_chat_slice(
     start_sec: float,
     end_sec: float,
     max_pages: int = 4000,
+    style: str = CHAT_STYLES[0],
 ) -> list:
     """Fetch chat messages in [start_sec, end_sec) using contentOffsetSeconds pagination."""
     slice_nodes: list = []
@@ -617,7 +650,7 @@ def _fetch_chat_slice(
 
     for _ in range(max_pages):
         try:
-            edges, answer = _fetch_chat_page(new_client, vod_id, offset)
+            edges, answer = _fetch_chat_page(new_client, vod_id, offset, style)
         except VodAccessError as exc:
             logger.warning("Chat from %ds to %ds is missing from %ds on: %s", start_sec, end_sec, offset, exc)
             break
@@ -688,24 +721,49 @@ def download_chat_only(
         slices.append((cur, min(total_sec + 5.0, cur + slice_len)))
         cur += slice_len
 
-    all_nodes = []
-    seen_global = set()
+    def new_client() -> httpx.Client:
+        return httpx.Client(timeout=20.0, headers=headers)
 
-    def run_slice(bounds):
-        def new_client() -> httpx.Client:
-            return httpx.Client(timeout=20.0, headers=headers)
+    total_min = max(1, int((total_sec - max(0.0, start_offset_sec)) // 60))
 
-        return _fetch_chat_slice(new_client, vod_id, bounds[0], bounds[1])
+    def read(style: str) -> tuple[list, int]:
+        """Every message of every slice asked for this way, and the minutes they cover."""
+        def run_slice(bounds):
+            return _fetch_chat_slice(new_client, vod_id, bounds[0], bounds[1], style=style)
 
-    with ThreadPoolExecutor(max_workers=min(12, max(1, len(slices)))) as pool:
-        for batch in pool.map(run_slice, slices):
-            for node in batch:
-                nid = node.get("id")
-                if nid:
-                    if nid in seen_global:
-                        continue
-                    seen_global.add(nid)
-                all_nodes.append(node)
+        nodes: list = []
+        seen: set = set()
+        with ThreadPoolExecutor(max_workers=min(12, max(1, len(slices)))) as pool:
+            for batch in pool.map(run_slice, slices):
+                for node in batch:
+                    nid = node.get("id")
+                    if nid:
+                        if nid in seen:
+                            continue
+                        seen.add(nid)
+                    nodes.append(node)
+        minutes = {int(float(n.get("contentOffsetSeconds") or 0) // 60) for n in nodes}
+        covered = min(len(minutes), total_min)
+        # In the worker's log, so a partly read chat is visible
+        print(f"Chat ({style}): {len(nodes)} messages, in {covered} of {total_min} minutes")
+        return nodes, covered
+
+    all_nodes, covered = read(CHAT_STYLES[0])
+    if all_nodes and covered < total_min / 2:
+        # A page from the middle of the first slice tells which way of asking gets answered there
+        probe_at = int(max(0.0, start_offset_sec)) + 629
+        for style in CHAT_STYLES:
+            try:
+                edges, _ = _fetch_chat_page(new_client, vod_id, probe_at, style)
+            except VodAccessError as exc:
+                print(f"Chat probe ({style}) at {probe_at}s: {exc}")
+                continue
+            print(f"Chat probe ({style}) at {probe_at}s: {len(edges)} messages")
+            if edges and style != CHAT_STYLES[0]:
+                nodes, now_covered = read(style)
+                if now_covered > covered:
+                    all_nodes, covered = nodes, now_covered
+                break
 
     if not all_nodes:
         raise VodAccessError(
@@ -713,10 +771,6 @@ def download_chat_only(
         )
 
     all_nodes.sort(key=lambda n: float(n.get("contentOffsetSeconds") or 0))
-    # In the worker's log, so a partly read chat is visible
-    minutes = {int(float(n.get("contentOffsetSeconds") or 0) // 60) for n in all_nodes}
-    total_min = max(1, int((total_sec - max(0.0, start_offset_sec)) // 60))
-    print(f"Chat: {len(all_nodes)} messages, in {min(len(minutes), total_min)} of {total_min} minutes")
     out_path = work_dir / f"{vod_id}_chat.json"
     out_path.write_text(json.dumps(all_nodes), encoding="utf-8")
     return out_path
