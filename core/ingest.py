@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 TWITCH_PUBLIC_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
 CHAT_PAGE_ATTEMPTS = 4
+CHAT_EMPTY_LIMIT = 4
 TWITCH_GQL_CHAT_HASH = "b70a3591ff0f4e0313d126c6a1502d79a1c02baebb288227c582044aa76adf6a"
 
 
@@ -563,8 +564,12 @@ def _pick_audio_url(formats: list) -> Optional[str]:
     return _pick_format_url(formats, max_height=360, target_height=160)
 
 
-def _fetch_chat_page(client: httpx.Client, vod_id: str, offset: int) -> list:
-    """One page of chat messages around `offset`. Retries, then raises if Twitch keeps refusing."""
+def _fetch_chat_page(new_client: Callable[[], httpx.Client], vod_id: str, offset: int) -> tuple[list, str]:
+    """
+    One page of chat messages around `offset`, and what Twitch said if the page is empty.
+    Retries, then raises if Twitch keeps refusing. Each request opens its own connection: on the
+    worker, only the first request on a connection got any messages.
+    """
     body = [
         {
             "operationName": "VideoCommentsByOffsetOrCursor",
@@ -577,7 +582,8 @@ def _fetch_chat_page(client: httpx.Client, vod_id: str, offset: int) -> list:
         if attempt:
             time.sleep(2 ** (attempt - 1))
         try:
-            resp = client.post("https://gql.twitch.tv/gql", json=body)
+            with new_client() as client:
+                resp = client.post("https://gql.twitch.tv/gql", json=body)
             if resp.status_code != 200:
                 problem = f"status {resp.status_code}"
                 continue
@@ -586,17 +592,18 @@ def _fetch_chat_page(client: httpx.Client, vod_id: str, offset: int) -> list:
             comments = (video or {}).get("comments")
             if comments is None:
                 if not answer.get("errors"):
-                    return []
+                    return [], str(answer)[:300]
                 problem = str(answer["errors"][0].get("message"))[:100]
                 continue
-            return comments.get("edges") or []
+            edges = comments.get("edges") or []
+            return edges, "" if edges else str(answer)[:300]
         except (httpx.HTTPError, ValueError) as exc:
             problem = type(exc).__name__
     raise VodAccessError(f"Twitch chat stopped answering: {problem}")
 
 
 def _fetch_chat_slice(
-    client: httpx.Client,
+    new_client: Callable[[], httpx.Client],
     vod_id: str,
     start_sec: float,
     end_sec: float,
@@ -606,15 +613,26 @@ def _fetch_chat_slice(
     slice_nodes: list = []
     offset = max(0, int(start_sec))
     seen_ids: set = set()
+    empty_in_a_row = 0
 
     for _ in range(max_pages):
         try:
-            edges = _fetch_chat_page(client, vod_id, offset)
+            edges, answer = _fetch_chat_page(new_client, vod_id, offset)
         except VodAccessError as exc:
             logger.warning("Chat from %ds to %ds is missing from %ds on: %s", start_sec, end_sec, offset, exc)
             break
         if not edges:
-            break
+            # Past the end of the chat, or a request that came back with nothing
+            empty_in_a_row += 1
+            if empty_in_a_row == CHAT_EMPTY_LIMIT:
+                if offset < end_sec - 120:
+                    print(f"Chat part {int(start_sec)}s stopped at {offset}s, Twitch sent: {answer}")
+                break
+            offset += 30
+            if offset >= end_sec:
+                break
+            continue
+        empty_in_a_row = 0
 
         # Twitch's "has next page" flag is sometimes false in the middle of a video, so it is ignored
         last_ts = -1
@@ -674,8 +692,10 @@ def download_chat_only(
     seen_global = set()
 
     def run_slice(bounds):
-        with httpx.Client(timeout=20.0, headers=headers) as client:
-            return _fetch_chat_slice(client, vod_id, bounds[0], bounds[1])
+        def new_client() -> httpx.Client:
+            return httpx.Client(timeout=20.0, headers=headers)
+
+        return _fetch_chat_slice(new_client, vod_id, bounds[0], bounds[1])
 
     with ThreadPoolExecutor(max_workers=min(12, max(1, len(slices)))) as pool:
         for batch in pool.map(run_slice, slices):
