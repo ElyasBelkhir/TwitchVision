@@ -84,6 +84,19 @@ HYPE_EMOTES = {"pog", "pogu", "pogchamp", "pagman", "ez", "w", "what", "monkaw"}
 _ELONGATED_RE = re.compile(r"(.)\1{3,}", re.IGNORECASE)
 _QUESTION_SPAM_RE = re.compile(r"\?{2,}")
 _LAUGH_EMOJI_RE = re.compile(r"[😭💀😂🤣]")
+_LAUGH_RE = re.compile(
+    r"\b(?:l+o+l+|lo+|lu+l|lulw|omegalul|kekw|icant|lmf?ao+|haha\w*|pepelaugh)\b|[😭💀😂🤣]", re.IGNORECASE
+)
+
+# A moment is judged over this stretch, from just before its first second to 30s after
+_SCORE_BEFORE_SEC = 5.0
+_SCORE_AFTER_SEC = 30.0
+# "Normal" for a moment is the chat this far either side of it, so quiet and busy hours both count
+_LOCAL_SEC = 300.0
+_LAUGH_WEIGHT = 2.0
+# Two moments closer than this are the same one
+_SAME_MOMENT_SEC = 35.0
+
 _LOL_VARIANT_RE = re.compile(r"\b(?:l+o+l+|l+o{2,})\b", re.IGNORECASE)
 
 
@@ -179,157 +192,93 @@ def detect_hype_moments(
     min_messages: int | None = None,
     preset: str = "funniest",
     extra_comedy_emotes: set[str] | None = None,
-    min_spacing_sec: float = 180.0,
+    min_spacing_sec: float = 90.0,
 ) -> List[HypeMoment]:
     """
-    Detect hype spikes using adaptive velocity Z-score + Twitch emote density + unique chatters.
-    Aligns clip windows around [-lookback, +lookahead] from the spike peak.
+    Rank moments by how far chat speeds up and laughs more than it did around them.
+    Both weights were picked by checking which moments viewers clipped (evals/viewer_clips.py).
     """
     if not messages or vod_duration <= 0:
         return []
 
     settings = get_settings()
-    win = window_size or settings.HYPE_WINDOW_SIZE_SEC
     step = step_size or settings.HYPE_STEP_SIZE_SEC
     min_msgs = min_messages or settings.MIN_MESSAGES_PER_WINDOW
+    extra_lower = {e.lower() for e in extra_comedy_emotes} if extra_comedy_emotes else set()
+    all_comedy = COMEDY_EMOTES | extra_lower
 
-    # Build 5s bucket counts to compute stream-wide baseline median & MAD
+    messages = sorted(messages, key=lambda m: m.timestamp)
+    times = np.array([m.timestamp for m in messages])
+    tokens = [re.findall(r"[A-Za-z0-9_]+", m.text.lower()) for m in messages]
+    laughs = np.array(
+        [bool(_LAUGH_RE.search(m.text)) or any(t in extra_lower for t in toks) for m, toks in zip(messages, tokens, strict=True)]
+    )
+    laughs_before = np.concatenate(([0], np.cumsum(laughs)))
+
+    # Stream-wide message rate per step, for the velocity z-score shown with each moment
     bucket_count = max(1, int(vod_duration // step) + 1)
-    bucket_msgs: List[List[ChatMessage]] = [[] for _ in range(bucket_count)]
-    for m in messages:
-        idx = min(max(0, int(m.timestamp // step)), bucket_count - 1)
-        bucket_msgs[idx].append(m)
-
-    counts = np.array([len(b) for b in bucket_msgs], dtype=float)
+    counts = np.bincount(
+        np.clip((times // step).astype(int), 0, bucket_count - 1), minlength=bucket_count
+    ).astype(float)
     median_rate = float(np.median(counts))
     mad = float(np.median(np.abs(counts - median_rate))) or 1.0
 
-    raw_moments: List[HypeMoment] = []
-    buckets_per_win = max(1, win // step)
-
-    for start_idx in range(0, max(1, bucket_count - buckets_per_win + 1)):
-        win_slice = bucket_msgs[start_idx : start_idx + buckets_per_win]
-        win_messages = [m for b in win_slice for m in b]
-        if len(win_messages) < min_msgs:
+    scored: list[tuple[float, float, int, int]] = []
+    for start in np.arange(0.0, vod_duration, step):
+        first, last = np.searchsorted(times, [start - _SCORE_BEFORE_SEC, start + _SCORE_AFTER_SEC])
+        if last - first < min_msgs:
             continue
+        local_from, local_to = max(0.0, start - _LOCAL_SEC), min(vod_duration, start + _LOCAL_SEC)
+        local_first, local_last = np.searchsorted(times, [local_from, local_to])
+        rate = (last - first) / (_SCORE_BEFORE_SEC + _SCORE_AFTER_SEC)
+        usual_rate = max((local_last - local_first) / max(local_to - local_from, 1.0), 0.1)
+        laugh_share = (laughs_before[last] - laughs_before[first]) / (last - first)
+        usual_share = (laughs_before[local_last] - laughs_before[local_first]) / max(local_last - local_first, 1)
+        score = float(np.log(rate / usual_rate + 0.05) + _LAUGH_WEIGHT * (laugh_share - usual_share))
+        if score > 0:
+            # The busiest step inside the stretch is what the clip is timed around
+            busiest = int(np.argmax(np.bincount(((times[first:last] - times[first]) // step).astype(int))))
+            peak_time = float(times[first] + busiest * step + step / 2.0)
+            scored.append((score, min(peak_time, vod_duration), int(first), int(last)))
 
-        win_counts = counts[start_idx : start_idx + buckets_per_win]
-        peak_offset = int(np.argmax(win_counts))
-        peak_time = (start_idx + peak_offset) * step + (step / 2.0)
+    spacing = _SAME_MOMENT_SEC
+    if vod_duration >= 600.0:
+        spacing = max(spacing, min_spacing_sec)
 
-        velocity = len(win_messages) / float(win)
-        peak_bucket_count = float(win_counts[peak_offset])
-        zscore = (peak_bucket_count - median_rate) / (1.4826 * mad)
-
-        # Require an actual spike over stream baseline
-        if zscore < 1.5:
+    moments: List[HypeMoment] = []
+    for score, peak_time, first, last in sorted(scored, key=lambda s: s[0], reverse=True):
+        if any(abs(peak_time - m.peak_time) < spacing for m in moments):
             continue
-
-        avg_sentiment = float(np.mean([m.sentiment for m in win_messages]))
-        avg_emote = float(np.mean([m.emote_score for m in win_messages]))
-        peak_sentiment = float(np.max([max(m.sentiment, m.emote_score) for m in win_messages]))
-        unique_ratio = len({m.username for m in win_messages}) / len(win_messages)
-
-        # Extract top emotes in this window
-        extra_lower = {e.lower() for e in extra_comedy_emotes} if extra_comedy_emotes else set()
-        all_comedy = COMEDY_EMOTES | extra_lower
+        window = messages[first:last]
         emote_counter: Counter[str] = Counter()
-        comedy_hits = 0
-        for m in win_messages:
-            for tok in re.findall(r"[A-Za-z0-9_]+", m.text.lower()):
-                if tok in TWITCH_EMOTE_WEIGHTS or tok in extra_lower:
-                    emote_counter[tok.upper()] += 1
-                    if tok in all_comedy:
-                        comedy_hits += 1
-        top_emotes = [e for e, _ in emote_counter.most_common(4)]
-        comedy_boost = min(comedy_hits / max(1, len(win_messages)), 1.0) if preset == "funniest" else 0.0
-
-        peak_texts = Counter(
-            m.text.strip()[:40] for m in win_slice[peak_offset] if not m.text.startswith("!")
+        for toks in tokens[first:last]:
+            emote_counter.update(t.upper() for t in toks if t in TWITCH_EMOTE_WEIGHTS or t in all_comedy)
+        sample_texts = Counter(
+            m.text.strip()[:40]
+            for m in window
+            if abs(m.timestamp - peak_time) <= step / 2.0 and not m.text.startswith("!")
         )
-        sample_messages = [t for t, _ in peak_texts.most_common(5)]
+        peak_count = float(counts[min(int((peak_time - step / 2.0) // step), bucket_count - 1)])
 
-        z_norm = min(max(zscore / 8.0, 0.0), 1.0)
-        vader_norm = min(max((avg_sentiment + 1.0) / 2.0, 0.0), 1.0)
-        composite = (
-            z_norm * 0.40
-            + avg_emote * 0.25
-            + comedy_boost * 0.20
-            + vader_norm * 0.05
-            + unique_ratio * 0.10
-        )
-
-        clip_start = max(0.0, peak_time - settings.REACTION_LOOKBACK_SEC)
-        clip_end = min(vod_duration, peak_time + settings.REACTION_LOOKAHEAD_SEC)
-
-        raw_moments.append(
+        moments.append(
             HypeMoment(
-                start_time=clip_start,
-                end_time=clip_end,
+                start_time=max(0.0, peak_time - settings.REACTION_LOOKBACK_SEC),
+                end_time=min(vod_duration, peak_time + settings.REACTION_LOOKAHEAD_SEC),
                 peak_time=peak_time,
-                sentiment_score=avg_sentiment,
-                emote_score=avg_emote,
-                chat_velocity=velocity,
-                velocity_zscore=zscore,
-                unique_chatter_ratio=unique_ratio,
-                peak_sentiment=peak_sentiment,
-                message_count=len(win_messages),
-                top_emotes=top_emotes,
-                sample_messages=sample_messages,
-                composite_score=composite,
+                sentiment_score=float(np.mean([m.sentiment for m in window])),
+                emote_score=float(np.mean([m.emote_score for m in window])),
+                chat_velocity=len(window) / (_SCORE_BEFORE_SEC + _SCORE_AFTER_SEC),
+                velocity_zscore=(peak_count - median_rate) / (1.4826 * mad),
+                unique_chatter_ratio=len({m.username for m in window}) / len(window),
+                peak_sentiment=float(max(max(m.sentiment, m.emote_score) for m in window)),
+                message_count=len(window),
+                top_emotes=[e for e, _ in emote_counter.most_common(4)],
+                sample_messages=[t for t, _ in sample_texts.most_common(5)],
+                composite_score=float(1.0 / (1.0 + np.exp(-2.0 * score))),
             )
         )
 
-    merged = _merge_overlapping(raw_moments, vod_duration=vod_duration)
-    merged.sort(key=lambda m: m.composite_score, reverse=True)
-
-    if min_spacing_sec > 0 and vod_duration >= 600.0:
-        kept: List[HypeMoment] = []
-        for moment in merged:
-            if all(abs(moment.peak_time - k.peak_time) >= min_spacing_sec for k in kept):
-                kept.append(moment)
-        return kept
-
-    return merged
-
-
-def _merge_overlapping(
-    moments: List[HypeMoment],
-    gap_sec: float = 8.0,
-    vod_duration: float = float("inf"),
-) -> List[HypeMoment]:
-    if not moments:
-        return []
-    settings = get_settings()
-    ordered = sorted(moments, key=lambda m: m.start_time)
-    merged: List[HypeMoment] = [ordered[0]]
-
-    for cur in ordered[1:]:
-        prev = merged[-1]
-        if cur.start_time <= prev.end_time + gap_sec:
-            # Keep the strongest peak_time and anchor a tight window around it
-            stronger = cur if cur.composite_score > prev.composite_score else prev
-            anchor_start = max(0.0, stronger.peak_time - settings.REACTION_LOOKBACK_SEC)
-            anchor_end = min(vod_duration, stronger.peak_time + settings.REACTION_LOOKAHEAD_SEC)
-            merged[-1] = HypeMoment(
-                start_time=anchor_start,
-                end_time=anchor_end,
-                peak_time=stronger.peak_time,
-                sentiment_score=(prev.sentiment_score + cur.sentiment_score) / 2.0,
-                emote_score=max(prev.emote_score, cur.emote_score),
-                chat_velocity=max(prev.chat_velocity, cur.chat_velocity),
-                velocity_zscore=max(prev.velocity_zscore, cur.velocity_zscore),
-                unique_chatter_ratio=max(prev.unique_chatter_ratio, cur.unique_chatter_ratio),
-                peak_sentiment=max(prev.peak_sentiment, cur.peak_sentiment),
-                message_count=max(prev.message_count, cur.message_count),
-                top_emotes=stronger.top_emotes,
-                sample_messages=stronger.sample_messages,
-                composite_score=max(prev.composite_score, cur.composite_score),
-            )
-        else:
-            merged.append(cur)
-
-    return merged
+    return moments
 
 
 def analyze_chat_hype(
@@ -337,7 +286,7 @@ def analyze_chat_hype(
     vod_duration: float,
     preset: str = "funniest",
     extra_comedy_emotes: set[str] | None = None,
-    min_spacing_sec: float = 180.0,
+    min_spacing_sec: float = 90.0,
 ) -> Tuple[List[ChatMessage], List[HypeMoment]]:
     """Parse chat JSON and return (messages, ranked_hype_moments)."""
     messages = parse_chat_file(chat_path, extra_comedy_emotes=extra_comedy_emotes)
