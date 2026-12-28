@@ -1,3 +1,5 @@
+import { readTwitchChat, twitchVideoId } from "./chat";
+
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 export type PromptPreset =
@@ -311,9 +313,40 @@ export const DEFAULT_CLIP_OPTIONS: ClipOptions = {
   target_duration_range: "30-60",
 };
 
+/**
+ * Read the video's chat here and hand it to the server, which can only get part of it itself.
+ * A run still starts if this fails.
+ */
+async function sendChat(
+  vodUrl: string,
+  lookbackMinutes: number | null,
+  onProgress?: (percent: number) => void
+): Promise<void> {
+  const videoId = twitchVideoId(vodUrl);
+  if (!videoId || typeof CompressionStream === "undefined") return;
+  const messages = await readTwitchChat(videoId, lookbackMinutes, onProgress);
+  if (!messages) return;
+  try {
+    const json = new Blob([JSON.stringify({ messages })]);
+    const body = await new Response(json.stream().pipeThrough(new CompressionStream("gzip"))).blob();
+    await apiFetch(`/v1/vods/${videoId}/chat`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/gzip" },
+      body,
+    });
+  } catch (err) {
+    console.warn("Could not send the chat", err);
+  }
+}
+
 /** Start a run for anyone, creating a guest session first if needed. */
-export async function startClipJob(vodUrl: string, options: ClipOptions = DEFAULT_CLIP_OPTIONS) {
+export async function startClipJob(
+  vodUrl: string,
+  options: ClipOptions = DEFAULT_CLIP_OPTIONS,
+  onChatProgress?: (percent: number) => void
+) {
   await ensureSession();
+  await sendChat(vodUrl, options.lookback_minutes, onChatProgress);
   const prompt = options.custom_prompt.trim();
   return createJob({
     ...options,
@@ -431,6 +464,7 @@ export type RecentJob = JobResponse & {
 
 /** Run a past job again with the settings it had. */
 export async function retryJob(job: RecentJob) {
+  await sendChat(job.vod_url, job.lookback_minutes ?? null);
   return createJob({
     vod_url: job.vod_url,
     preset: job.preset as PromptPreset,
