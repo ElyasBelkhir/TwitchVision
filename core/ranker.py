@@ -784,7 +784,7 @@ It is false for gameplay, websites and anything with a webcam inset.
         return RankedClip(
             payoff_time=_inside(cand.start_time + payoff) if 0.0 < payoff <= cand_dur else None,
             chat_peak_time=chat_peak,
-            replay_peak_time=_inside(spike.peak_time) if spike and not from_chat else None,
+            replay_peak_time=_inside(spike.peak_time) if spike and not from_chat and not spike.clip_views else None,
             chat_emotes=spike.top_emotes[:3] if chat_peak is not None else [],
             candidate_id=cand.candidate_id,
             start_time=abs_start,

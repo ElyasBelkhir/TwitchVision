@@ -61,6 +61,7 @@ from core.transcribe import (
     split_audio,
     transcribe_audio_file,
 )
+from core.viewer_clips import viewer_moments
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +78,10 @@ ProgressCallback = Callable[[PipelineProgress], None]
 def _emit(cb: Optional[ProgressCallback], stage: str, percent: int, message: str) -> None:
     if cb:
         cb(PipelineProgress(stage=stage, percent=percent, message=message))
+
+
+# How much a moment viewers clipped outranks one only chat reacted to
+VIEWER_CLIP_BONUS = 1.0
 
 
 def _passes_quality_gate(
@@ -140,7 +145,6 @@ def run_clipping_pipeline(
     watermark_text: Optional[str] = None,
     output_dir: Optional[Path] = None,
     cached_segments: Optional[List[TranscriptSegment]] = None,
-    browser_chat: Optional[list[dict]] = None,
     oauth_token: Optional[str] = None,
     progress_cb: Optional[ProgressCallback] = None,
 ) -> tuple[VodMetadata, List[ClipResult], List[TranscriptSegment], PipelineEvalReport]:
@@ -188,19 +192,13 @@ def run_clipping_pipeline(
             hype_moments = detect_youtube_heatmap_moments(heatmap, effective_end)
         else:
             try:
-                if browser_chat:
-                    chat_path = work_dir / f"{meta.vod_id}_chat.json"
-                    chat_path.write_text(json.dumps(browser_chat), encoding="utf-8")
-                    minutes = {int(n["contentOffsetSeconds"] // 60) for n in browser_chat}
-                    print(f"Chat (from the browser): {len(browser_chat)} messages, in {len(minutes)} minutes")
-                else:
-                    chat_path = download_chat_only(
-                        meta.vod_id,
-                        work_dir / "chat",
-                        oauth_token=oauth_token,
-                        vod_duration=effective_end,
-                        start_offset_sec=start_offset,
-                    )
+                chat_path = download_chat_only(
+                    meta.vod_id,
+                    work_dir / "chat",
+                    oauth_token=oauth_token,
+                    vod_duration=effective_end,
+                    start_offset_sec=start_offset,
+                )
                 _emit(progress_cb, "hype", 25, "Analyzing Twitch chat emotes and velocity spikes...")
                 extra_emotes = fetch_channel_emotes(meta.channel) if meta.channel else None
                 messages, hype_moments = analyze_chat_hype(
@@ -214,6 +212,15 @@ def run_clipping_pipeline(
             except VodAccessError:
                 # No chat replay: the transcript alone can still find moments
                 _emit(progress_cb, "hype", 25, "Chat replay unavailable; continuing with full-audio transcript...")
+
+        # Moments viewers clipped go to the judge first
+        if not is_youtube and not is_freeform and meta.channel:
+            clipped = viewer_moments(meta.channel, meta.vod_id, start_offset, effective_end)
+            if clipped:
+                print(f"Viewer clips: {len(clipped)} moments, most watched {clipped[0].clip_views} views")
+                hype_moments = clipped + [
+                    m for m in hype_moments if all(abs(m.peak_time - c.peak_time) > 60 for c in clipped)
+                ]
 
         # Stage 2: Transcript & Candidate Discovery
         segments: List[TranscriptSegment] = [
@@ -274,15 +281,18 @@ def run_clipping_pipeline(
             _emit(progress_cb, "hype", 40, "Picking the moments chat reacted to...")
             for idx, m in enumerate(hype_moments[: settings.MAX_CANDIDATE_WINDOWS]):
                 win_start, win_end = peak_window(
-                    m.peak_time, effective_end, target_duration_range, is_replay_peak=m.message_count == 0
+                    m.peak_time, effective_end, target_duration_range, is_replay_peak=m.message_count == 0 and not m.clip_views
                 )
-                reason = (
-                    "viewers rewatch this part"
-                    if m.message_count == 0
-                    else f"chat spiked at {m.peak_time - win_start:.0f}s into the clip ({', '.join(m.top_emotes[:3])})"
-                )
-                if m.sample_messages:
-                    reason += f"; viewers typed: {' | '.join(m.sample_messages)}"
+                if m.clip_views:
+                    reason = f"viewers clipped this moment ({m.clip_views} views), titled: {m.clip_title}"
+                else:
+                    reason = (
+                        "viewers rewatch this part"
+                        if m.message_count == 0
+                        else f"chat spiked at {m.peak_time - win_start:.0f}s into the clip ({', '.join(m.top_emotes[:3])})"
+                    )
+                    if m.sample_messages:
+                        reason += f"; viewers typed: {' | '.join(m.sample_messages)}"
                 candidates.append(
                     CandidateWindow(
                         candidate_id=idx, start_time=win_start, end_time=win_end, reason=reason, hype_moment=m
@@ -386,6 +396,12 @@ def run_clipping_pipeline(
         allow_passive = any(
             kw in custom_prompt.lower() for kw in ("react", "video", "watch", "sketch")
         )
+        clipped_ids = {c.candidate_id for c in candidates if c.hype_moment and c.hype_moment.clip_views}
+
+        def _pick_score(clip: RankedClip) -> float:
+            bonus = VIEWER_CLIP_BONUS if clip.candidate_id in clipped_ids else 0.0
+            return rank_score(clip, custom_prompt) + bonus
+
         def _passing() -> List[RankedClip]:
             found = [
                 c for c in evaluated_all
@@ -394,7 +410,7 @@ def run_clipping_pipeline(
                     allow_passive_react=allow_passive, custom_search=custom_search,
                 )
             ]
-            found.sort(key=lambda c: rank_score(c, custom_prompt), reverse=True)
+            found.sort(key=_pick_score, reverse=True)
             return _distinct(found, len(found))
 
         evaluated_all.extend(_verify_batch(batch1))
@@ -430,7 +446,7 @@ def run_clipping_pipeline(
                 and (c.intent_match_score >= 5.0 if custom_search else c.overall_score >= 4.5)
                 and (custom_search or allow_passive or not c.is_passive_react)
             ]
-            close.sort(key=lambda c: rank_score(c, custom_prompt), reverse=True)
+            close.sort(key=_pick_score, reverse=True)
             final_clips = _take(_distinct(close, len(close)))
         if not final_clips and allow_fallback_if_none_pass:
             evaluated_all.sort(key=lambda c: c.overall_score, reverse=True)
