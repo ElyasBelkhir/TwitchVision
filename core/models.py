@@ -81,9 +81,6 @@ class HypeMoment(BaseModel):
     top_emotes: List[str] = Field(default_factory=list)
     sample_messages: List[str] = Field(default_factory=list)
     audio_rms_db: Optional[float] = None
-    # Set when viewers clipped this moment
-    clip_views: int = 0
-    clip_title: str = ""
     composite_score: float = 0.0
 
 
