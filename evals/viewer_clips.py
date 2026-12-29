@@ -1,5 +1,6 @@
 """
 Score the chat-based moment picking against the clips viewers made of the same stream.
+Viewer clips are only the measure: the app itself never picks from them.
 
     python -m evals.viewer_clips --data workdir/eval 2969723826 ...
 
@@ -8,6 +9,7 @@ the most watched clipped moments fall inside the windows chat alone would pick. 
 """
 import argparse
 import json
+import logging
 from pathlib import Path
 
 import httpx
@@ -16,9 +18,63 @@ from core.config import get_settings
 from core.hype import analyze_chat_hype
 from core.ingest import TWITCH_PUBLIC_CLIENT_ID, download_chat_only, fetch_channel_emotes
 from core.ranker import peak_window
-from core.viewer_clips import fetch_clips, top_moments
 
 _VIDEO = "query($id: ID!) { video(id: $id) { lengthSeconds owner { login } } }"
+
+
+logger = logging.getLogger(__name__)
+
+# Only the first page can be read (Twitch refuses the next one), so several periods are combined
+_PERIODS = ("LAST_DAY", "LAST_WEEK", "LAST_MONTH", "ALL_TIME")
+_QUERY = (
+    "query($login: String!, $period: ClipsPeriod!) { user(login: $login) { clips(first: 100,"
+    " criteria: {period: $period}) { edges { node { slug title viewCount videoOffsetSeconds"
+    " durationSeconds video { id } } } } } }"
+)
+_SAME_MOMENT_SEC = 60.0
+
+
+def fetch_clips(login: str, vod_id: str) -> list[dict]:
+    """The streamer's most watched viewer clips cut from this video. Never raises."""
+    found: dict[str, dict] = {}
+    for period in _PERIODS:
+        try:
+            resp = httpx.post(
+                "https://gql.twitch.tv/gql",
+                headers={"Client-ID": TWITCH_PUBLIC_CLIENT_ID},
+                json={"query": _QUERY, "variables": {"login": login.strip().lower(), "period": period}},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            edges = resp.json()["data"]["user"]["clips"]["edges"]
+            for edge in edges:
+                node = edge["node"]
+                end = node["videoOffsetSeconds"]
+                if (node.get("video") or {}).get("id") != vod_id or end is None:
+                    continue
+                # The offset marks where the clip ends
+                found[node["slug"]] = {
+                    "at": end - node["durationSeconds"] / 2,
+                    "end": float(end),
+                    "views": node["viewCount"],
+                    "title": node.get("title") or "",
+                }
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            logger.warning("Could not read viewer clips (%s): %s", period, type(exc).__name__)
+    return list(found.values())
+
+
+def top_moments(clips: list[dict], limit: int = 10) -> list[dict]:
+    """Clips of one moment are merged and their views added up; the most watched come first."""
+    moments: list[dict] = []
+    for clip in sorted(clips, key=lambda c: c["views"], reverse=True):
+        for moment in moments:
+            if abs(moment["at"] - clip["at"]) <= _SAME_MOMENT_SEC:
+                moment["views"] += clip["views"]
+                break
+        else:
+            moments.append(dict(clip))
+    return sorted(moments, key=lambda m: m["views"], reverse=True)[:limit]
 
 
 def score(windows: list[tuple[float, float]], moments: list[dict]) -> dict:
