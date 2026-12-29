@@ -68,6 +68,10 @@ logger = logging.getLogger(__name__)
 FULL_TRANSCRIBE_MAX_SEC = 1500.0
 LISTEN_SLICE_SEC = 1800
 STRONG_REACTION_SCORE = 7.0
+# With chat for less than this share of the video's minutes, the whole video is listened to as well
+MIN_CHAT_COVERAGE = 0.5
+# Longer videos than this would take too much of the free listening allowance in one run
+THIN_CHAT_LISTEN_MAX_SEC = 8 * 3600
 # Clips encoded at once; each 1080p encode also uses several cores itself
 PARALLEL_RENDERS = 3
 
@@ -220,50 +224,67 @@ def run_clipping_pipeline(
             if vtt_path:
                 segments = parse_vtt_subtitles(vtt_path)
 
-        # Without chat spikes or a replay graph, the only way to find moments is to go through it all
-        if is_freeform or not hype_moments:
-            audio_src = meta.audio_url or meta.hls_low_url
-            full_audio = None
-            if not segments:
-                if not audio_src:
-                    raise RuntimeError("No audio or HLS stream URL found for VOD")
-                _emit(progress_cb, "transcribe", 40, "Extracting the audio...")
-                full_audio = extract_audio_mp3(
-                    audio_src,
-                    work_dir / "full_audio.mp3",
-                    start_time=start_offset if start_offset > 0 else None,
-                    duration=(effective_end - start_offset) if start_offset > 0 else None,
-                )
-                if effective_end - start_offset <= FULL_TRANSCRIBE_MAX_SEC:
-                    try:
-                        segments = transcribe_audio_file(full_audio, offset_seconds=start_offset)
-                        transcript_covers_video = start_offset == 0
-                    except TranscriptionQuotaError as exc:
-                        logger.warning("Transcription allowance used up, listening instead: %s", exc)
+        # Twitch often gives this server only scraps of a chat, so most of the video has no spikes to find
+        chat_thin = bool(
+            not is_youtube
+            and not is_freeform
+            and messages
+            and len({int(m.timestamp // 60) for m in messages}) < (effective_end - start_offset) / 60 * MIN_CHAT_COVERAGE
+            and effective_end - start_offset <= THIN_CHAT_LISTEN_MAX_SEC
+        )
 
-            _emit(progress_cb, "discover", 55, "Going through the whole video for matching moments...")
-            search_args = dict(
-                hype_moments=hype_moments,
-                vod_duration=effective_end,
-                preset=preset,
-                custom_prompt=custom_prompt,
-                max_candidates=settings.MAX_CANDIDATE_WINDOWS,
-                target_duration_range=target_duration_range,
-                video_context=video_context,
-            )
-            if segments:
-                candidates = discover_candidates_from_map(segments=segments, **search_args)
-            else:
-                slices = [
-                    (path, start_offset + i * LISTEN_SLICE_SEC)
-                    for i, path in enumerate(split_audio(full_audio, LISTEN_SLICE_SEC))
-                ]
-                candidates = discover_candidates_from_audio(slices, LISTEN_SLICE_SEC, **search_args)
-            if not candidates and custom_search:
-                raise RuntimeError(
-                    "Nothing in this video matched your search. Try describing it another way."
+        # Without enough chat or a replay graph, the only way to find moments is to go through it all
+        if is_freeform or not hype_moments or chat_thin:
+            try:
+                audio_src = meta.audio_url or meta.hls_low_url
+                full_audio = None
+                if not segments:
+                    if not audio_src:
+                        raise RuntimeError("No audio or HLS stream URL found for VOD")
+                    _emit(progress_cb, "transcribe", 40, "Extracting the audio...")
+                    full_audio = extract_audio_mp3(
+                        audio_src,
+                        work_dir / "full_audio.mp3",
+                        start_time=start_offset if start_offset > 0 else None,
+                        duration=(effective_end - start_offset) if start_offset > 0 else None,
+                    )
+                    if effective_end - start_offset <= FULL_TRANSCRIBE_MAX_SEC:
+                        try:
+                            segments = transcribe_audio_file(full_audio, offset_seconds=start_offset)
+                            transcript_covers_video = start_offset == 0
+                        except TranscriptionQuotaError as exc:
+                            logger.warning("Transcription allowance used up, listening instead: %s", exc)
+
+                _emit(progress_cb, "discover", 55, "Going through the whole video for matching moments...")
+                search_args = dict(
+                    hype_moments=hype_moments,
+                    vod_duration=effective_end,
+                    preset=preset,
+                    custom_prompt=custom_prompt,
+                    max_candidates=settings.MAX_CANDIDATE_WINDOWS,
+                    target_duration_range=target_duration_range,
+                    video_context=video_context,
                 )
-        else:
+                if segments:
+                    candidates = discover_candidates_from_map(segments=segments, **search_args)
+                else:
+                    slices = [
+                        (path, start_offset + i * LISTEN_SLICE_SEC)
+                        for i, path in enumerate(split_audio(full_audio, LISTEN_SLICE_SEC))
+                    ]
+                    candidates = discover_candidates_from_audio(slices, LISTEN_SLICE_SEC, **search_args)
+                if not candidates and custom_search:
+                    raise RuntimeError(
+                        "Nothing in this video matched your search. Try describing it another way."
+                    )
+            except Exception as exc:
+                if not chat_thin:
+                    raise
+                # The free allowances can run out; the chat that was read still gives some moments
+                logger.warning("Could not go through the whole video, using chat: %s", exc)
+                candidates = []
+
+        if not candidates and hype_moments and not is_freeform:
             _emit(progress_cb, "hype", 40, "Picking the moments chat reacted to...")
             for idx, m in enumerate(hype_moments[: settings.MAX_CANDIDATE_WINDOWS]):
                 win_start, win_end = peak_window(
