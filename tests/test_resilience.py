@@ -21,6 +21,7 @@ from core.models import (
     VodMetadata,
 )
 from core.pipeline import run_clipping_pipeline
+from core.ranker import _ProposedInterval, _windows_from_proposals
 from core.transcribe import (
     InvalidMediaError,
     TranscriptionQuotaError,
@@ -365,3 +366,11 @@ def test_run_with_scraps_of_chat_listens_to_the_video(tmp_path: Path, listening_
         run_clipping_pipeline(meta.url, output_dir=tmp_path / "out")
 
     assert [c.start_time for c in judged] == ([0.0] if listening_fails else [2000.0])
+
+
+@pytest.mark.parametrize("asked,shortest", [("30-60", 34), ("15-30", 24)])
+def test_short_moments_get_a_window_long_enough_to_cut_the_asked_length(asked, shortest):
+    moment = _ProposedInterval(start_time=500.0, end_time=510.0, payoff_time=508.0, match_score=8.0, reason="x")
+    [window] = _windows_from_proposals([moment], 3600.0, 5, asked)
+    assert window.end_time - window.start_time >= shortest
+    assert window.start_time < 500.0 and window.end_time >= 516.0

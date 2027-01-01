@@ -267,6 +267,8 @@ def _windows_from_proposals(
     proposals.sort(key=lambda p: p.match_score, reverse=True)
 
     cap = max_window_sec(target_duration_range)
+    # The judge can't cut a clip longer than its window, so leave it the shortest length asked for and some slack
+    shortest = min(cap, _parse_duration_bounds(target_duration_range)[0] + 10.0)
     windows: List[CandidateWindow] = []
     for item in proposals:
         # Leave room either side so the judge, who sees the video, can pick the exact cut
@@ -279,6 +281,10 @@ def _windows_from_proposals(
             start = max(start, end - cap)
         if end - start < 10.0:
             continue
+        if end - start < shortest:
+            # Mostly earlier, so the setup is in it
+            start = max(0.0, start - (shortest - (end - start)))
+            end = min(limit, start + shortest)
         if any(overlap_ratio(start, end, w.start_time, w.end_time) > 0.5 for w in windows):
             continue
         windows.append(
