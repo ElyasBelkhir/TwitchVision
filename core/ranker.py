@@ -741,10 +741,6 @@ CONTEXT:
 
 Watch and listen to all of it, then:
 1. SCORE against every clip on the internet, not just this stream. 9-10: people would send it to a friend. 7-8: clearly worth posting. 5-6: watchable but forgettable. 0-4: filler. Most stretches are below 7.
-   7 or higher needs something a stranger can follow that HAPPENS: a mistake, a fail, a shock, a scare, an \
-accident, or a line that lands as a joke on its own. Score what happens, not how loud the streamer gets. \
-At most 5 for: answering or complaining about chat, reading a donation or alert with an ordinary reply, opinions \
-or speculation with no punchline, and laughing or shouting over something the viewer cannot see or follow.
    intent_match_score is only about how well it fits WHAT WE WANT.
 2. standalone_approved=false if a stranger would be lost, the exciting part is off screen or never arrives, or it is filler: thanking subs or donations, sponsor reads, menus, waiting, or small talk.
 3. CUT it to {target_duration_range}s. payoff_offset_sec is when the punchline, play or key line lands. trim_start_offset_sec is the latest point where the setup still makes sense: the first second must already be interesting, so skip dead air and never start mid-sentence. trim_end_offset_sec is right after the reaction to the payoff, on a finished sentence. All are 0 to {cand_dur:.1f}, in seconds.
