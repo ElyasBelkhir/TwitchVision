@@ -53,3 +53,36 @@ def test_a_server_answered_only_at_round_offsets_still_reads_the_whole_video(tmp
     with patch("core.ingest._fetch_chat_page", side_effect=page):
         path = download_chat_only("1", tmp_path, vod_duration=3600)
     assert len(json.loads(path.read_text())) == 120
+
+
+def _chat(busy=range(600, 660), every=6, answers=lambda offset: True):
+    """A page source: a message every `every` seconds, and one a second through `busy`."""
+    times = sorted({*range(0, 1800, every), *busy})
+
+    def page(client, vod_id, offset):
+        if not answers(offset):
+            return [], "{}"
+        found = [t for t in times if t >= offset][:20]
+        return [{"node": {"id": str(t), "contentOffsetSeconds": t, "message": {"body": "LUL"}}} for t in found], ""
+
+    return page
+
+
+def test_sampling_covers_the_video_and_reads_the_busy_part_in_full(tmp_path):
+    with patch("core.ingest._fetch_chat_page", side_effect=_chat()), patch("core.ingest.time.sleep"), \
+            patch("core.ingest.fetch_channel_emotes", return_value=set()):
+        path = download_chat_only("1", tmp_path, vod_duration=1800, sample_channel="x")
+    nodes = json.loads(path.read_text())
+    assert len({int(n["contentOffsetSeconds"] // 60) for n in nodes}) == 30
+    # Around the spike every message is the real one, not a repeat of the sampled page
+    busy = [n for n in nodes if 620 <= n["contentOffsetSeconds"] < 660]
+    assert len(busy) == 40 and all(n["id"] for n in busy)
+
+
+def test_sampling_stops_when_twitch_goes_blank(tmp_path):
+    page = _chat(answers=lambda offset: offset < 300)
+    with patch("core.ingest._fetch_chat_page", side_effect=page) as fetch, patch("core.ingest.time.sleep"), \
+            patch("core.ingest.fetch_channel_emotes", return_value=set()):
+        path = download_chat_only("1", tmp_path, vod_duration=1800, sample_channel="x")
+    assert max(n["contentOffsetSeconds"] for n in json.loads(path.read_text())) < 330
+    assert fetch.call_count == 12  # ten answered, one blank, one retry after a pause
