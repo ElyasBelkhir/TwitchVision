@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -19,6 +20,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
+from core.hype import analyze_chat_hype
 from core.models import TranscriptSegment, VodMetadata
 
 logger = logging.getLogger(__name__)
@@ -27,6 +29,13 @@ TWITCH_PUBLIC_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"
 CHAT_PAGE_ATTEMPTS = 4
 CHAT_EMPTY_LIMIT = 4
 CHAT_GRID_STEPS = (10, 30, 60, 300)
+# Sampling reads one request at a time, well under the rate Twitch is reported to answer with empty pages
+CHAT_REQUEST_GAP_SEC = 0.2
+CHAT_BLANK_PAUSE_SEC = 10.0
+CHAT_SAMPLE_EVERY_SEC = 30
+CHAT_SAMPLE_BUDGET_SEC = 420.0
+CHAT_SPIKES_READ_IN_FULL = 40
+CHAT_SPIKE_MARGIN_SEC = 45
 TWITCH_GQL_CHAT_HASH = "b70a3591ff0f4e0313d126c6a1502d79a1c02baebb288227c582044aa76adf6a"
 
 
@@ -657,16 +666,119 @@ def _fetch_chat_slice(
     return slice_nodes
 
 
+def _offset_of(node: dict) -> float:
+    return float(node.get("contentOffsetSeconds") or 0)
+
+
+def _sample_chat(
+    new_client: Callable[[], httpx.Client], vod_id: str, start_sec: float, end_sec: float, emotes: set[str]
+) -> tuple[list, bool]:
+    """
+    One page every half minute shows how fast chat is moving and what it is saying there. The busiest
+    parts are then read in full. What was not read is filled in by repeating the page, so spike
+    detection sees the right pace. Returns the messages and whether the whole stretch was covered.
+    """
+    started = last_request = time.monotonic()
+    requests = 0
+
+    def page(offset: int) -> Optional[list]:
+        """None if Twitch has nothing to give, even after a pause."""
+        nonlocal last_request, requests
+        for attempt in range(2):
+            time.sleep(max(0.0, CHAT_REQUEST_GAP_SEC - (time.monotonic() - last_request)))
+            last_request = time.monotonic()
+            requests += 1
+            try:
+                edges, _ = _fetch_chat_page(new_client, vod_id, offset)
+            except VodAccessError as exc:
+                logger.warning("Chat stopped at %ds: %s", offset, exc)
+                return None
+            if edges:
+                return [edge.get("node") or {} for edge in edges]
+            if not attempt:
+                time.sleep(CHAT_BLANK_PAUSE_SEC)
+        return None
+
+    every = CHAT_SAMPLE_EVERY_SEC
+    filled: list = []
+    read = 0
+    complete = True
+    for offset in range(int(start_sec), int(end_sec), every):
+        nodes = page(offset) if time.monotonic() - started < CHAT_SAMPLE_BUDGET_SEC else None
+        if nodes is None:
+            # Nothing near the very end is just the end of the chat
+            complete = offset >= end_sec - 120
+            if not complete:
+                print(f"Chat sampling stopped at {offset}s of {int(end_sec)}s")
+            break
+        read += len(nodes)
+        seen_to = max(_offset_of(n) for n in nodes)
+        cover = min(max(seen_to - offset, 1.0), every)
+        inside = [n for n in nodes if offset <= _offset_of(n) < offset + cover]
+        shift = 0.0
+        while shift < every:
+            filled.extend(
+                {**n, "id": None, "contentOffsetSeconds": _offset_of(n) + shift}
+                for n in inside
+                if _offset_of(n) + shift < offset + every
+            )
+            shift += cover
+
+    if not complete or not filled:
+        return filled, complete
+
+    with tempfile.TemporaryDirectory(prefix="tv_chat_") as tmp:
+        path = Path(tmp) / "sampled.json"
+        path.write_text(json.dumps(filled), encoding="utf-8")
+        _, spikes = analyze_chat_hype(path, end_sec, extra_comedy_emotes=emotes, min_spacing_sec=90.0)
+
+    spans: list[list[float]] = []
+    for peak in sorted(m.peak_time for m in spikes[:CHAT_SPIKES_READ_IN_FULL]):
+        a, b = max(start_sec, peak - CHAT_SPIKE_MARGIN_SEC), min(end_sec, peak + CHAT_SPIKE_MARGIN_SEC)
+        if spans and a <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], b)
+        else:
+            spans.append([a, b])
+
+    full_spans = 0
+    for a, b in spans:
+        offset, got = int(a), {}
+        while offset < b and time.monotonic() - started < CHAT_SAMPLE_BUDGET_SEC:
+            nodes = page(offset)
+            if nodes is None:
+                break
+            for n in nodes:
+                if a <= _offset_of(n) < b:
+                    got[n.get("id") or len(got)] = n
+            offset = max(int(max(_offset_of(n) for n in nodes)), offset) + 1
+        if offset < b:
+            break
+        read += len(got)
+        full_spans += 1
+        filled = [n for n in filled if not a <= _offset_of(n) < b] + list(got.values())
+
+    print(
+        f"Chat sampled all {int(end_sec - start_sec) // 60} minutes and read {full_spans} of {len(spans)} "
+        f"busy parts in full: {read} messages, {requests} requests, {time.monotonic() - started:.0f}s"
+    )
+    return filled, True
+
+
 def download_chat_only(
     vod_id: str,
     work_dir: Path,
     oauth_token: Optional[str] = None,
     vod_duration: float = 0.0,
     start_offset_sec: float = 0.0,
+    sample_channel: Optional[str] = None,
+    read_slices_if_incomplete: bool = False,
 ) -> Path:
     """
     Download only the Twitch chat replay JSON directly via Twitch GQL using
     parallel contentOffsetSeconds slices (avoids cursor integrity errors & full VOD download).
+
+    With sample_channel set, the chat is sampled one request at a time instead. If Twitch stops
+    answering, what was sampled is returned, or with read_slices_if_incomplete the slices are read.
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -691,6 +803,15 @@ def download_chat_only(
 
     def new_client() -> httpx.Client:
         return httpx.Client(timeout=20.0, headers=headers)
+
+    out_path = work_dir / f"{vod_id}_chat.json"
+    if sample_channel is not None:
+        emotes = fetch_channel_emotes(sample_channel) if sample_channel else set()
+        sampled, complete = _sample_chat(new_client, vod_id, max(0.0, start_offset_sec), total_sec, emotes)
+        if sampled and (complete or not read_slices_if_incomplete):
+            sampled.sort(key=_offset_of)
+            out_path.write_text(json.dumps(sampled), encoding="utf-8")
+            return out_path
 
     total_min = max(1, int((total_sec - max(0.0, start_offset_sec)) // 60))
 
@@ -746,8 +867,7 @@ def download_chat_only(
             f"Chat replay not found for VOD {vod_id}. Chat may be disabled or empty."
         )
 
-    all_nodes.sort(key=lambda n: float(n.get("contentOffsetSeconds") or 0))
-    out_path = work_dir / f"{vod_id}_chat.json"
+    all_nodes.sort(key=_offset_of)
     out_path.write_text(json.dumps(all_nodes), encoding="utf-8")
     return out_path
 

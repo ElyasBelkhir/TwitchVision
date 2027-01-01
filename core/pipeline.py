@@ -69,7 +69,7 @@ FULL_TRANSCRIBE_MAX_SEC = 1500.0
 LISTEN_SLICE_SEC = 1800
 STRONG_REACTION_SCORE = 7.0
 # With chat for less than this share of the video's minutes, the whole video is listened to as well
-MIN_CHAT_COVERAGE = 0.5
+MIN_CHAT_COVERAGE = 0.9
 # Longer videos than this would take too much of the free listening allowance in one run
 THIN_CHAT_LISTEN_MAX_SEC = 8 * 3600
 # Clips encoded at once; each 1080p encode also uses several cores itself
@@ -197,6 +197,9 @@ def run_clipping_pipeline(
                     oauth_token=oauth_token,
                     vod_duration=effective_end,
                     start_offset_sec=start_offset,
+                    sample_channel=meta.channel or "",
+                    # Too long to listen to, so partly read chat is all there is
+                    read_slices_if_incomplete=effective_end - start_offset > THIN_CHAT_LISTEN_MAX_SEC,
                 )
                 _emit(progress_cb, "hype", 25, "Analyzing Twitch chat emotes and velocity spikes...")
                 extra_emotes = fetch_channel_emotes(meta.channel) if meta.channel else None
