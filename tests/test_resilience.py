@@ -11,6 +11,7 @@ from core.models import (
     AIMode,
     CandidateWindow,
     CaptionStyle,
+    ChatMessage,
     HypeMoment,
     PromptPreset,
     RankedClip,
@@ -317,3 +318,50 @@ def test_used_up_allowance_gives_a_plain_message(tmp_path: Path, status: int):
     with pytest.raises(TranscriptionQuotaError, match="hourly limit"):
         _transcribe_single_chunk(client, audio, "whisper-large-v3-turbo", 0.0, "en")
     assert client.audio.transcriptions.create.call_count == 1
+
+
+@pytest.mark.parametrize("listening_fails", [False, True])
+def test_run_with_scraps_of_chat_listens_to_the_video(tmp_path: Path, listening_fails: bool):
+    meta = VodMetadata(
+        vod_id="123456",
+        url="https://www.twitch.tv/videos/123456",
+        title="Test VOD",
+        duration_seconds=3600.0,
+        hls_low_url="https://example.com/360p.m3u8",
+        audio_url="https://example.com/audio_only.m3u8",
+    )
+    # Chat for one minute of the hour
+    messages = [ChatMessage(timestamp=float(t), username="a", text="KEKW") for t in range(60)]
+    moment = HypeMoment(start_time=10.0, end_time=45.0, peak_time=30.0, sentiment_score=0.0, chat_velocity=1.0)
+    heard = [CandidateWindow(candidate_id=0, start_time=2000.0, end_time=2040.0, reason="heard")]
+    judged: list[CandidateWindow] = []
+
+    def listen(*args, **kwargs):
+        if listening_fails:
+            raise RuntimeError("out of free allowance")
+        return heard
+
+    def verify(candidates, **_kwargs):
+        judged.extend(candidates)
+        return []
+
+    def media(source, output_path, *args, **kwargs):
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"0" * 2048)
+        return output_path
+
+    with (
+        patch("core.pipeline.fetch_vod_metadata", return_value=meta),
+        patch("core.pipeline.download_chat_only", return_value=tmp_path / "chat.json"),
+        patch("core.pipeline.analyze_chat_hype", return_value=(messages, [moment])),
+        patch("core.pipeline.extract_audio_mp3", side_effect=media),
+        patch("core.pipeline.split_audio", return_value=[tmp_path / "slice.mp3"]),
+        patch("core.pipeline.discover_candidates_from_audio", side_effect=listen),
+        patch("core.pipeline.extract_hls_segment", side_effect=media),
+        patch("core.pipeline.verify_and_rank_clips", side_effect=verify),
+        # Nothing passes the stand-in judge; only what it was shown matters here
+        pytest.raises(RuntimeError, match="No clips"),
+    ):
+        run_clipping_pipeline(meta.url, output_dir=tmp_path / "out")
+
+    assert [c.start_time for c in judged] == ([0.0] if listening_fails else [2000.0])
